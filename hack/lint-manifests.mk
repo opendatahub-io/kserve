@@ -25,8 +25,9 @@
 #   odh, odh-crds, odh-xks, odh-modelcache, dashboards, dashboards-odc —
 #                  rendered and applied by the kserve-module operator
 #                  (kserve-module/pkg/kservemodule/constants.go)
-# Renderer: the repository's pinned Kustomize v5.8.1 (quick-install pin),
-# with --load-restrictor LoadRestrictionsNone (hack/validate-manifests.sh
+# Renderer: Kustomize at the repository's single pin — KUSTOMIZE_VERSION
+# in kserve-deps.env, the one Makefile.tools.mk consumes — with
+# --load-restrictor LoadRestrictionsNone (hack/validate-manifests.sh
 # precedent). Linter: kube-linter v0.8.3 via module-pinned go run.
 
 LINT_PROFILES := module odh odh-crds odh-xks odh-modelcache dashboards dashboards-odc
@@ -35,37 +36,37 @@ LINT_PROFILES := module odh odh-crds odh-xks odh-modelcache dashboards dashboard
 
 lint-manifests/module:
 	bash ./hack/lint-manifests.sh module kserve-module/config/kustomization.yaml \
-	  sigs.k8s.io/kustomize/kustomize/v5@v5.8.1 build \
+	  sigs.k8s.io/kustomize/kustomize/v5@$(KUSTOMIZE_VERSION) build \
 	  --enable-helm --load-restrictor LoadRestrictionsNone kserve-module/config
 
 lint-manifests/odh:
 	bash ./hack/lint-manifests.sh odh config/overlays/odh/kustomization.yaml \
-	  sigs.k8s.io/kustomize/kustomize/v5@v5.8.1 build \
+	  sigs.k8s.io/kustomize/kustomize/v5@$(KUSTOMIZE_VERSION) build \
 	  --enable-helm --load-restrictor LoadRestrictionsNone config/overlays/odh
 
 lint-manifests/odh-crds:
 	bash ./hack/lint-manifests.sh odh-crds config/overlays/odh-crds/kustomization.yaml \
-	  sigs.k8s.io/kustomize/kustomize/v5@v5.8.1 build \
+	  sigs.k8s.io/kustomize/kustomize/v5@$(KUSTOMIZE_VERSION) build \
 	  --enable-helm --load-restrictor LoadRestrictionsNone config/overlays/odh-crds
 
 lint-manifests/odh-xks:
 	bash ./hack/lint-manifests.sh odh-xks config/overlays/odh-xks/kustomization.yaml \
-	  sigs.k8s.io/kustomize/kustomize/v5@v5.8.1 build \
+	  sigs.k8s.io/kustomize/kustomize/v5@$(KUSTOMIZE_VERSION) build \
 	  --enable-helm --load-restrictor LoadRestrictionsNone config/overlays/odh-xks
 
 lint-manifests/odh-modelcache:
 	bash ./hack/lint-manifests.sh odh-modelcache config/overlays/odh-modelcache/kustomization.yaml \
-	  sigs.k8s.io/kustomize/kustomize/v5@v5.8.1 build \
+	  sigs.k8s.io/kustomize/kustomize/v5@$(KUSTOMIZE_VERSION) build \
 	  --enable-helm --load-restrictor LoadRestrictionsNone config/overlays/odh-modelcache
 
 lint-manifests/dashboards:
 	bash ./hack/lint-manifests.sh dashboards config/monitoring/llmisvc/dashboards/kustomization.yaml \
-	  sigs.k8s.io/kustomize/kustomize/v5@v5.8.1 build \
+	  sigs.k8s.io/kustomize/kustomize/v5@$(KUSTOMIZE_VERSION) build \
 	  --enable-helm --load-restrictor LoadRestrictionsNone config/monitoring/llmisvc/dashboards
 
 lint-manifests/dashboards-odc:
 	bash ./hack/lint-manifests.sh dashboards-odc config/monitoring/llmisvc/dashboards-odc/kustomization.yaml \
-	  sigs.k8s.io/kustomize/kustomize/v5@v5.8.1 build \
+	  sigs.k8s.io/kustomize/kustomize/v5@$(KUSTOMIZE_VERSION) build \
 	  --enable-helm --load-restrictor LoadRestrictionsNone config/monitoring/llmisvc/dashboards-odc
 
 lint-manifests: ## Lint every manifest profile (all run; fails afterwards)
