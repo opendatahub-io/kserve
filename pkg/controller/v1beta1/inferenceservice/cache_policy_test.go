@@ -87,7 +87,10 @@ var _ = Describe("controller cache policies", func() {
 				Model: &v1beta1.ModelSpec{ModelFormat: v1beta1.ModelFormat{Name: "sklearn"}},
 			}},
 		}
-		Expect((&v1beta1.InferenceServiceDefaulter{}).Default(ctx, isvc)).To(Succeed())
+		admissionCtx := admission.NewContextWithRequest(ctx, admission.Request{
+			AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create},
+		})
+		Expect((&v1beta1.InferenceServiceDefaulter{}).Default(admissionCtx, isvc)).To(Succeed())
 	})
 
 	It("keeps unlabeled Job conflicts visible through direct local-model reads", func(ctx SpecContext) {
@@ -347,7 +350,7 @@ var _ = Describe("controller cache policies", func() {
 			client client.Options
 			scheme func(*runtime.Scheme) error
 		}{
-			{"manager", mainOptions, mainClient, kservescheme.AddAll},
+			{"manager", mainOptions, mainClient, addManagerSchemesForCachePolicyTest},
 			{"localmodel", localmodelcontroller.NewCacheOptions(), localmodelcontroller.NewClientOptions(), kservescheme.AddControllerAPIs},
 			{"localmodelnode", nodeOptions, localmodelnodecontroller.NewClientOptions(), kservescheme.AddControllerAPIs},
 			{"llmisvc", llmisvccontroller.NewCacheOptions(), llmisvcClient, kservescheme.AddLLMISVCAPIs},

@@ -632,6 +632,7 @@ export RELEASE
 # Version Dependencies (from kserve-deps.env)
 #================================================
 
+OVERRIDE_ISTIO_VERSION=1.31.2
 GOLANGCI_LINT_VERSION=v2.9.0
 CONTROLLER_TOOLS_VERSION=v0.21.0
 YQ_VERSION=v4.52.1

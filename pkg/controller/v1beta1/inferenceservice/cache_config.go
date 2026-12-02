@@ -80,6 +80,7 @@ func NewClientOptions(cfg *rest.Config) (client.Options, error) {
 		// only the initial mode's informer is registered by the controller.
 		&gwapiv1.HTTPRoute{}, &netv1.Ingress{},
 	}
+	disableFor = append(disableFor, distroClientCacheBypasses()...)
 
 	// Optional CRDs installed after startup have no informer either. Reads
 	// must go direct until the process restarts, otherwise strict-cache reads

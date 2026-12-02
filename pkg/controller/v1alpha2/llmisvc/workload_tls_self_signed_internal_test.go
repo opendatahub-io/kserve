@@ -84,10 +84,14 @@ func TestReconcileSelfSignedCertsSecretIgnoresUnassignedIPs(t *testing.T) {
 		Spec:       corev1.ServiceSpec{ClusterIP: corev1.ClusterIPNone, ClusterIPs: []string{corev1.ClusterIPNone}},
 	}
 
+	testObjects := make([]client.Object, 0, 6)
+	testObjects = append(testObjects, llmSvc, runningPod, pendingPod, workloadSvc, headlessSvc)
+	testObjects = append(testObjects, workloadTLSCertTestObjects(t)...)
+
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithRESTMapper(mapper).
-		WithObjects(llmSvc, runningPod, pendingPod, workloadSvc, headlessSvc).
+		WithObjects(testObjects...).
 		Build()
 	// One key for the whole test, like the envtest fixture does. Reissues stay
 	// detectable: each certificate gets a fresh random serial number.
