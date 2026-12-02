@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -60,14 +61,39 @@ func TestCheckHTTPStorageURI(t *testing.T) {
 	}
 }
 
-func TestSafeHTTPClientDisablesProxy(t *testing.T) {
-	client := SafeHTTPClient(&http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}})
+func TestSafeHTTPClientPreservesProxy(t *testing.T) {
+	proxyURL, err := url.Parse("http://127.0.0.1:3128")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseDialCalled := false
+	client := SafeHTTPClient(&http.Client{Transport: &http.Transport{
+		Proxy: func(*http.Request) (*url.URL, error) { return proxyURL, nil },
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			baseDialCalled = true
+			return nil, errors.New("stop after proxy dial")
+		},
+	}})
 	transport, ok := client.Transport.(*http.Transport)
 	if !ok {
 		t.Fatalf("transport type = %T, want *http.Transport", client.Transport)
 	}
-	if transport.Proxy != nil {
-		t.Fatal("expected proxy routing to be disabled")
+	request, err := http.NewRequest(http.MethodGet, "https://example.com/model", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configuredProxy, err := transport.Proxy(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if configuredProxy == nil || configuredProxy.Host != proxyURL.Host {
+		t.Fatalf("proxy = %v, want %s", configuredProxy, proxyURL)
+	}
+	if _, err := transport.DialContext(t.Context(), "tcp", "127.0.0.1:3128"); err == nil {
+		t.Fatal("expected proxy dial to return the test error")
+	}
+	if !baseDialCalled {
+		t.Fatal("expected configured proxy to use the underlying dialer")
 	}
 	if transport.ResponseHeaderTimeout != 30*time.Second {
 		t.Fatalf("response header timeout = %s, want 30s", transport.ResponseHeaderTimeout)

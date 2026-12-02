@@ -54,10 +54,68 @@ _HEADERS_SUFFIX = "-headers"
 _PVC_PREFIX = "/mnt/pvc"
 _HF_PREFIX = "hf://"
 _SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
+_GLOBAL_IPV6_NETWORK = ipaddress.ip_network("2000::/3")
+_BLOCKED_SPECIAL_PURPOSE_NETWORKS = (
+    ipaddress.ip_network("192.0.0.0/24"),
+    ipaddress.ip_network("192.0.2.0/24"),
+    ipaddress.ip_network("192.88.99.0/24"),
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("198.51.100.0/24"),
+    ipaddress.ip_network("203.0.113.0/24"),
+    ipaddress.ip_network("2001:db8::/32"),
+    ipaddress.ip_network("2002::/16"),
+    ipaddress.ip_network("3fff::/20"),
+)
 _SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "proxy-authorization"}
 
 
-def _resolve_http_storage_uri(uri: str) -> tuple:
+def _normalize_http_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address):
+    """Normalize IPv4-mapped IPv6 literals before applying address policy."""
+    return getattr(address, "ipv4_mapped", None) or address
+
+
+def _is_obfuscated_ipv4(host: str) -> bool:
+    """Reject dword and octal IPv4 spellings accepted by some HTTP stacks."""
+    if host.isdigit():
+        try:
+            return int(host, 10) <= (1 << 32) - 1
+        except ValueError:
+            return False
+    parts = host.split(".")
+    if len(parts) != 4:
+        return False
+    for part in parts:
+        if len(part) > 1 and part.startswith("0"):
+            return True
+        try:
+            if not 0 <= int(part, 10) <= 255:
+                return False
+        except ValueError:
+            return False
+    return False
+
+
+def _is_blocked_http_address(address) -> bool:
+    address = _normalize_http_address(address)
+    if (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_unspecified
+        or address in _SHARED_ADDRESS_SPACE
+    ):
+        return True
+    if any(
+        address.version == network.version and address in network
+        for network in _BLOCKED_SPECIAL_PURPOSE_NETWORKS
+    ):
+        return True
+    return address.version == 6 and address not in _GLOBAL_IPV6_NETWORK
+
+
+def _resolve_http_storage_uri(uri: str) -> tuple[str, ...]:
+    """Reject HTTP(S) model locations which target non-public networks."""
     parsed = urlparse(uri)
     if parsed.scheme.lower() not in ("http", "https"):
         return ()
@@ -80,31 +138,24 @@ def _resolve_http_storage_uri(uri: str) -> tuple:
         or normalized_host.endswith(
             (".localhost", ".svc", ".cluster.local", ".internal")
         )
+        or _is_obfuscated_ipv4(normalized_host)
     ):
         raise RuntimeError(f"HTTP storage URI targets a blocked host or IP: {uri}")
     try:
-        addresses = {ipaddress.ip_address(normalized_host)}
+        addresses = {_normalize_http_address(ipaddress.ip_address(normalized_host))}
     except ValueError:
         try:
             addresses = {
-                ipaddress.ip_address(result[4][0])
+                _normalize_http_address(ipaddress.ip_address(result[4][0]))
                 for result in socket.getaddrinfo(normalized_host, parsed.port or 443)
             }
         except socket.gaierror as error:
             raise RuntimeError(
                 f"Unable to safely resolve HTTP storage URI host: {uri}"
             ) from error
-    if any(
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_multicast
-        or address.is_unspecified
-        or address in _SHARED_ADDRESS_SPACE
-        for address in addresses
-    ):
+    if any(_is_blocked_http_address(address) for address in addresses):
         raise RuntimeError(f"HTTP storage URI targets a blocked host or IP: {uri}")
-    return tuple(str(address) for address in addresses)
+    return tuple(sorted(str(address) for address in addresses))
 
 
 class _PinnedHTTPAdapter(requests.adapters.HTTPAdapter):
@@ -158,6 +209,48 @@ def _pinned_http_get(uri: str, **kwargs):
     if last_error is not None:
         raise last_error
     raise RuntimeError(f"Unable to safely resolve HTTP storage URI host: {uri}")
+
+
+_REDIRECT_STATUS_CODES = frozenset((300, 301, 302, 303, 307, 308))
+
+
+def _pinned_http_get_with_redirects(uri: str, headers=None, **kwargs):
+    """Fetch an HTTP model while validating every redirect destination."""
+    redirects = 0
+    while True:
+        response = _pinned_http_get(uri, headers=headers, **kwargs)
+        if response.status_code == 305:
+            response.close()
+            raise RuntimeError("HTTP 305 Use Proxy responses are not supported")
+        if response.status_code not in _REDIRECT_STATUS_CODES:
+            return response
+
+        redirects += 1
+        if redirects > 10:
+            response.close()
+            raise RuntimeError("Too many redirects while downloading model")
+        location = response.headers.get("Location")
+        if not location:
+            status = response.status_code
+            response.close()
+            raise RuntimeError(
+                f"HTTP redirect response {status} is missing a Location header"
+            )
+        redirected_uri = urljoin(uri, location)
+        response.close()
+        current = urlparse(uri)
+        redirected = urlparse(redirected_uri)
+        if (current.scheme, current.hostname, current.port) != (
+            redirected.scheme,
+            redirected.hostname,
+            redirected.port,
+        ):
+            headers = {
+                name: value
+                for name, value in (headers or {}).items()
+                if name.lower() not in _SENSITIVE_REDIRECT_HEADERS
+            }
+        uri = redirected_uri
 
 
 _HDFS_SECRET_DIRECTORY = "/var/secrets/kserve-hdfscreds"
@@ -824,45 +917,18 @@ class Storage(object):
         headers_json = os.getenv(host_uri + _HEADERS_SUFFIX, "{}")
         headers = json.loads(headers_json)
 
-        response = _pinned_http_get(
+        response = _pinned_http_get_with_redirects(
             uri,
-            stream=True,
             headers=headers,
+            stream=True,
             timeout=30,
             allow_redirects=False,
         )
-        redirects = 0
-        while response.status_code in (301, 302, 303, 307, 308):
-            redirects += 1
-            if redirects > 10:
-                response.close()
-                raise RuntimeError("Too many redirects while downloading model")
-            redirected_uri = urljoin(uri, response.headers["Location"])
-            response.close()
-            current = urlparse(uri)
-            redirected = urlparse(redirected_uri)
-            if (current.scheme, current.hostname, current.port) != (
-                redirected.scheme,
-                redirected.hostname,
-                redirected.port,
-            ):
-                headers = {
-                    name: value
-                    for name, value in headers.items()
-                    if name.lower() not in _SENSITIVE_REDIRECT_HEADERS
-                }
-            uri = redirected_uri
-            response = _pinned_http_get(
-                uri,
-                stream=True,
-                headers=headers,
-                timeout=30,
-                allow_redirects=False,
-            )
-        if response.status_code != 200:
-            raise RuntimeError(
-                "URI: %s returned a %s response code." % (uri, response.status_code)
-            )
+        with response:
+            if response.status_code != 200:
+                raise RuntimeError(
+                    "URI: %s returned a %s response code." % (uri, response.status_code)
+                )
             zip_content_types = (
                 "application/x-zip-compressed",
                 "application/zip",

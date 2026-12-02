@@ -26,7 +26,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 )
 
@@ -146,21 +146,8 @@ func isBlockedIPLiteral(host string) bool {
 	return err == nil && isBlockedAddr(addr)
 }
 
-// loopbackStorageAllowed permits loopback http(s) storage URIs so tests can
-// serve models from local HTTP servers. It is never set by production code.
-var loopbackStorageAllowed atomic.Bool
-
-// AllowLoopbackStorageForTests enables loopback http(s) storage URIs. It exists
-// solely so tests can use local HTTP servers; production callers never enable it.
-func AllowLoopbackStorageForTests(enabled bool) {
-	loopbackStorageAllowed.Store(enabled)
-}
-
 func isBlockedAddr(addr netip.Addr) bool {
 	addr = addr.Unmap()
-	if addr.IsLoopback() && loopbackStorageAllowed.Load() {
-		return false
-	}
 	if addr.IsLoopback() || addr.IsPrivate() ||
 		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
 		addr.IsMulticast() || addr.IsUnspecified() || sharedAddressSpace.Contains(addr) {
@@ -195,8 +182,9 @@ func isObfuscatedIPv4(host string) bool {
 }
 
 // SafeHTTPClient returns a shallow copy which checks redirect targets and
-// rejects dials to internal addresses. Unknown RoundTrippers retain redirect
-// protection but cannot be wrapped at the dial layer.
+// rejects direct dials to internal addresses. Configured HTTP proxies remain
+// in use; the requested destination is still validated before the proxy is
+// selected, while the proxy endpoint itself is treated as the trusted egress.
 func SafeHTTPClient(client *http.Client) *http.Client {
 	if client == nil {
 		client = &http.Client{}
@@ -229,8 +217,25 @@ func wrapSafeTransport(roundTripper http.RoundTripper) http.RoundTripper {
 	default:
 		return roundTripper
 	}
-	// A proxy resolves the destination outside our validated dial path.
-	transport.Proxy = nil
+	proxyEndpoints := sync.Map{}
+	if originalProxy := transport.Proxy; originalProxy != nil {
+		transport.Proxy = func(req *http.Request) (*url.URL, error) {
+			proxy, err := originalProxy(req)
+			if proxy == nil || err != nil {
+				return proxy, err
+			}
+			port := proxy.Port()
+			if port == "" {
+				if proxy.Scheme == "https" {
+					port = "443"
+				} else {
+					port = "80"
+				}
+			}
+			proxyEndpoints.Store(net.JoinHostPort(proxy.Hostname(), port), struct{}{})
+			return proxy, nil
+		}
+	}
 	transport.ResponseHeaderTimeout = 30 * time.Second
 	baseDial := transport.DialContext
 	if baseDial == nil {
@@ -241,6 +246,9 @@ func wrapSafeTransport(roundTripper http.RoundTripper) http.RoundTripper {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, fmt.Errorf("invalid HTTP storage address %q: %w", address, err)
+		}
+		if _, ok := proxyEndpoints.Load(address); ok {
+			return baseDial(ctx, network, address)
 		}
 		addresses, err := resolveHTTPStorageHost(host)
 		if err != nil {

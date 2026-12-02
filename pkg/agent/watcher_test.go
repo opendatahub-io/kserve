@@ -21,8 +21,10 @@ import (
 	"encoding/json"
 	"fmt"
 	logger "log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -44,14 +46,41 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/modelconfig"
-
-	kserveutils "github.com/kserve/kserve/pkg/utils"
 )
 
-// These tests serve models from local HTTP servers on 127.0.0.1; opt in to
-// the loopback allowance in HTTP(S) storage URI validation (test-only).
-func init() {
-	kserveutils.AllowLoopbackStorageForTests(true)
+// testServerClient keeps the test server local while exercising the same
+// public-address validation used for production HTTP(S) storage URIs.
+func testServerClient(server *httptest.Server) *http.Client {
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		panic(err)
+	}
+	return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		localRequest := req.Clone(req.Context())
+		localURL := *serverURL
+		localURL.Path = req.URL.Path
+		localURL.RawPath = req.URL.RawPath
+		localURL.RawQuery = req.URL.RawQuery
+		localRequest.URL = &localURL
+		localRequest.Host = serverURL.Host
+		return server.Client().Transport.RoundTrip(localRequest)
+	})}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func publicStorageURI(server *httptest.Server, path string) string {
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		panic(err)
+	}
+	serverURL.Host = net.JoinHostPort("93.184.216.34", serverURL.Port())
+	serverURL.Path = path
+	return serverURL.String()
 }
 
 var _ = Describe("Watcher", func() {
@@ -598,9 +627,9 @@ var _ = Describe("Watcher", func() {
 
 					modelName := "model1"
 					modelFile := "model.joblib"
-					modelStorageURI := ts.URL + "/" + modelFile
+					modelStorageURI := publicStorageURI(ts, "/"+modelFile)
 					cl := storage.HTTPSProvider{
-						Client: ts.Client(),
+						Client: testServerClient(ts),
 					}
 
 					err := cl.DownloadModel(modelDir, modelName, modelStorageURI)
@@ -618,11 +647,13 @@ var _ = Describe("Watcher", func() {
 			It("should fail out if the uri does not exist", func() {
 				logger.Printf("Creating Client")
 				modelName := "model1"
-				invalidModelStorageURI := "https://example.com/model.joblib"
-				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+				invalidModelStorageURI := "https://93.184.216.34/model.joblib"
+				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					http.NotFound(w, r)
+				}))
 				defer ts.Close()
 				cl := storage.HTTPSProvider{
-					Client: ts.Client(),
+					Client: testServerClient(ts),
 				}
 
 				actualErr := cl.DownloadModel(modelDir, modelName, invalidModelStorageURI)
@@ -670,9 +701,9 @@ var _ = Describe("Watcher", func() {
 					defer tarServer.Close()
 
 					tarModel := "model1"
-					tarStorageURI := tarServer.URL + "/test.tar"
+					tarStorageURI := publicStorageURI(tarServer, "/test.tar")
 					tarcl := storage.HTTPSProvider{
-						Client: tarServer.Client(),
+						Client: testServerClient(tarServer),
 					}
 
 					logger.Printf("Setting up zip model")
@@ -680,9 +711,9 @@ var _ = Describe("Watcher", func() {
 					defer zipServer.Close()
 
 					zipModel := "model2"
-					zipStorageURI := zipServer.URL + "/test.zip"
+					zipStorageURI := publicStorageURI(zipServer, "/test.zip")
 					zipcl := storage.HTTPSProvider{
-						Client: tarServer.Client(),
+						Client: testServerClient(zipServer),
 					}
 
 					err := zipcl.DownloadModel(modelDir, zipModel, zipStorageURI)
@@ -714,7 +745,7 @@ var _ = Describe("Watcher", func() {
 					ts := scenario.server
 					defer ts.Close()
 					cl := storage.HTTPSProvider{
-						Client: ts.Client(),
+						Client: testServerClient(ts),
 					}
 
 					logger.Printf("Setting up %s Server", protocol)
@@ -724,14 +755,14 @@ var _ = Describe("Watcher", func() {
 						{
 							Name: "model1",
 							Spec: v1alpha1.ModelSpec{
-								StorageURI: ts.URL + "/test.tar",
+								StorageURI: publicStorageURI(ts, "/test.tar"),
 								Framework:  "sklearn",
 							},
 						},
 						{
 							Name: "model2",
 							Spec: v1alpha1.ModelSpec{
-								StorageURI: ts.URL + "/test.zip",
+								StorageURI: publicStorageURI(ts, "/test.zip"),
 								Framework:  "sklearn",
 							},
 						},
