@@ -88,9 +88,12 @@ class MockHttpResponse(object):
     def __exit__(self, ex_type, ex_val, traceback):
         pass
 
+    def close(self):
+        pass
+
 
 @mock.patch(
-    "requests.get",
+    "kserve.storage.storage._pinned_http_get_with_redirects",
     return_value=MockHttpResponse(
         status_code=200, content_type="application/octet-stream"
     ),
@@ -105,7 +108,7 @@ def test_http_uri_path(_):
 
 
 @mock.patch(
-    "requests.get",
+    "kserve.storage.storage._pinned_http_get_with_redirects",
     return_value=MockHttpResponse(
         status_code=200, content_type="application/octet-stream"
     ),
@@ -231,7 +234,46 @@ def test_http_uri_paths(uri, response, expected_error):
                 assert Storage.download(uri, out_dir=out_dir) == out_dir
                 assert os.path.exists(os.path.join(out_dir, "model.pth"))
 
-    mock.patch("requests.get", return_value=response)(test)()
+    mock.patch(
+        "kserve.storage.storage._pinned_http_get_with_redirects",
+        return_value=response,
+    )(test)()
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "http://127.0.0.1/model.joblib",
+        "http://169.254.169.254/latest/meta-data",
+        "http://10.0.0.1/model.joblib",
+        "http://[::1]/model.joblib",
+        "http://2130706433/model.joblib",
+        "http://0177.0.0.1/model.joblib",
+    ],
+)
+def test_http_uri_rejects_blocked_targets(uri):
+    with pytest.raises(RuntimeError, match="blocked host or IP"):
+        Storage.download(uri, out_dir=tempfile.mkdtemp())
+
+
+def test_http_uri_rejects_redirect_to_blocked_target():
+    redirect = MockHttpResponse(status_code=302)
+    redirect.headers["Location"] = "http://127.0.0.1:9/model.joblib"
+    from kserve.storage.storage import _pinned_http_get
+
+    def get(uri, **kwargs):
+        if uri.startswith("https://public.example"):
+            return redirect
+        return _pinned_http_get(uri, **kwargs)
+
+    with mock.patch(
+        "kserve.storage.storage._pinned_http_get",
+        side_effect=get,
+    ):
+        with pytest.raises(RuntimeError, match="blocked host or IP"):
+            Storage.download(
+                "https://public.example/model.joblib", out_dir=tempfile.mkdtemp()
+            )
 
 
 def test_storage_blob_exception():
