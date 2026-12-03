@@ -19,16 +19,29 @@ limitations under the License.
 package main
 
 import (
+	"fmt"
+
+	routev1 "github.com/openshift/api/route/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc"
 )
 
 func customizeManagerOptions(opts *ctrl.Options) error {
+	// Route discovery must still work when the OpenShift API is not installed.
+	if err := routev1.Install(opts.Scheme); err != nil {
+		return fmt.Errorf("failed to add Route v1 APIs to scheme: %w", err)
+	}
+	if opts.Client.Cache == nil {
+		opts.Client.Cache = &client.CacheOptions{}
+	}
+	opts.Client.Cache.DisableFor = append(opts.Client.Cache.DisableFor, &routev1.Route{})
+
 	// Include the installed helper definitions as well as the global config.
 	for obj, cfg := range opts.Cache.ByObject {
 		if _, ok := obj.(*corev1.ConfigMap); ok {
