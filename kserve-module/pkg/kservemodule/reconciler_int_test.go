@@ -1241,6 +1241,8 @@ func readyCacheWatchCR(ctx SpecContext, opts ...fixture.KserveOption) *platformv
 		createReadyDeployment(ctx, name, "opendatahub")
 	}
 	cr := fixture.KserveCR(opts...)
+	// Dashboard tests can leave their namespace terminating in envtest.
+	cr.Spec.EnableLLMInferenceServiceConsoleDashboards = ptr.To(false)
 	Expect(testEnv.Client.Create(ctx, cr)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) { deleteAndWaitGone(ctx, cr) })
 	Eventually(func(g Gomega) {

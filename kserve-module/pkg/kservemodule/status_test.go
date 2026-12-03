@@ -65,6 +65,45 @@ func TestReconcilePlatformConfigReadFailureClearsReady(t *testing.T) {
 	}
 }
 
+func TestUpdateStatusRetriesLatePlatformConfigReadFailure(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	cr := &platformv1alpha1.Kserve{ObjectMeta: metav1.ObjectMeta{Name: platformv1alpha1.KserveInstanceName}}
+	condMgr := newConditionManager(cr)
+	markAllHealthy(condMgr)
+	cr.Status.Phase = common.PhaseReady
+	previous := common.ComponentReleaseStatus{Releases: []common.ComponentRelease{{Name: "platform", Version: "9.1.0"}}}
+	cr.SetReleaseStatus(previous)
+	r := newReconcilerWithFakeClient()
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: platformVersionConfigMap, Namespace: r.getApplicationsNamespace()}, Data: map[string]string{platformVersionConfigMapKey: "9.2.0"}}
+	cli := fake.NewClientBuilder().WithScheme(r.Scheme).WithStatusSubresource(cr).WithObjects(cr, cm).Build()
+	readErr := errors.New("temporary release-status ConfigMap read failure")
+	reads := 0
+	r.Client = interceptor.NewClient(cli, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok && key.Name == platformVersionConfigMap {
+				reads++
+				if reads == 2 {
+					return readErr
+				}
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	r.SetClusterType(cluster.ClusterTypeOpenShift)
+
+	prefix, err := r.getVersionPrefix(ctx, cr)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(prefix).To(Equal("v9-2-0"))
+	g.Expect(errors.Is(r.updateStatus(ctx, cr, condMgr), readErr)).To(BeTrue())
+	g.Expect(reads).To(Equal(2))
+	g.Expect(cli.Get(ctx, client.ObjectKeyFromObject(cr), cr)).To(Succeed())
+	g.Expect(cr.GetReleaseStatus()).To(Equal(&previous))
+	g.Expect(cr.Status.Phase).To(Equal(common.PhaseReady))
+	g.Expect(r.updateStatus(ctx, cr, newConditionManager(cr))).To(Succeed())
+	g.Expect(cr.GetReleaseStatus().Releases).To(ContainElement(common.ComponentRelease{Name: "platform", Version: "9.2.0"}))
+}
+
 type unexpectedDeployer struct{ t *testing.T }
 
 func (d unexpectedDeployer) Deploy(context.Context, deploy.DeployInput) error {
