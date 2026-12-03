@@ -207,7 +207,7 @@ func TestModelCacheCutoverPreservesKServeLeaderElectionRole(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-ns"}}, sharedRole, oldRole,
 	).Build()
-	r := &KserveModuleReconciler{Client: cli, Scheme: scheme, applicationsNamespace: "test-ns"}
+	r := &KserveModuleReconciler{Client: cli, apiReader: cli, Scheme: scheme, applicationsNamespace: "test-ns"}
 	rendered := make([]unstructured.Unstructured, 0, 2)
 	for _, name := range []string{sharedRole.Name, oldRole.Name} {
 		res := unstructured.Unstructured{}
@@ -266,6 +266,7 @@ func TestModelCacheCutoverIgnoresUnavailableCertificateAPI(t *testing.T) {
 		Build()
 	r := &KserveModuleReconciler{
 		Client:                cli,
+		apiReader:             cli,
 		Scheme:                scheme,
 		applicationsNamespace: "test-ns",
 	}
@@ -291,6 +292,66 @@ func TestModelCacheCutoverPreservesAmbiguousStaticPV(t *testing.T) {
 	}
 	if err := r.Get(context.Background(), client.ObjectKeyFromObject(pv), &corev1.PersistentVolume{}); err != nil {
 		t.Fatalf("ambiguous static PV was deleted: %v", err)
+	}
+}
+
+func TestModelCacheCutoverListsWorkloadsThroughAPIReader(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		object  client.Object
+		check   func(*KserveModuleReconciler, context.Context, string) error
+		waitFor string
+	}{
+		{
+			name: "Pods",
+			object: &corev1.Pod{
+				Spec: corev1.PodSpec{ServiceAccountName: "kserve-localmodelnode-agent"},
+			},
+			check:   (*KserveModuleReconciler).waitForOldModelCachePods,
+			waitFor: "waiting for old ModelCache Pod test-ns/old-workload to terminate",
+		},
+		{
+			name: "Jobs",
+			object: &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+				Labels: map[string]string{"model": "iris", "node": "worker-1"},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "serving.kserve.io/v1alpha1", Kind: "LocalModelNode",
+					Name: "worker-1", Controller: ptr.To(true),
+				}},
+			}},
+			check:   (*KserveModuleReconciler).removeOldModelCacheJobs,
+			waitFor: "waiting for old ModelCache Job test-ns/old-workload to terminate",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			target := tc.object.DeepCopyObject().(client.Object)
+			target.SetName("old-workload")
+			target.SetNamespace("test-ns")
+			elsewhere := target.DeepCopyObject().(client.Object)
+			elsewhere.SetNamespace(modelCacheNamespace)
+			r := newReconcilerWithFakeClient(target, elsewhere)
+			// Keep the API reader backed by the fake store, but reject cached reads.
+			r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+				List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+					t.Fatal("cutover must not list workloads through the cached client")
+					return nil
+				},
+			})
+
+			if err := tc.check(r, ctx, "test-ns"); err == nil || err.Error() != tc.waitFor {
+				t.Fatalf("expected %q, got %v", tc.waitFor, err)
+			}
+			if err := r.Delete(ctx, target); client.IgnoreNotFound(err) != nil {
+				t.Fatal(err)
+			}
+			if err := tc.check(r, ctx, "test-ns"); err != nil {
+				t.Fatalf("workload in another namespace blocked cutover: %v", err)
+			}
+			if err := r.Get(ctx, client.ObjectKeyFromObject(elsewhere), elsewhere); err != nil {
+				t.Fatalf("workload in another namespace was removed: %v", err)
+			}
+		})
 	}
 }
 
