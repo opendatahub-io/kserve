@@ -16,7 +16,6 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -32,7 +31,6 @@ import (
 type TestEnv struct {
 	Client     client.Client
 	Reconciler *kservemodule.KserveModuleReconciler
-	Cache      cache.Cache
 }
 
 func SetupTestEnv(ctx context.Context) *TestEnv {
@@ -104,7 +102,6 @@ func SetupTestEnv(ctx context.Context) *TestEnv {
 	return &TestEnv{
 		Client:     cli,
 		Reconciler: reconciler,
-		Cache:      mgr.GetCache(),
 	}
 }
 

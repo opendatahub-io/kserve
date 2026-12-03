@@ -3,7 +3,6 @@ package kservemodule
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	securityv1 "github.com/openshift/api/security/v1"
@@ -18,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -165,30 +163,14 @@ func (r *KserveModuleReconciler) buildDynamicWatches() []*dynamicWatch {
 	}
 }
 
-// ConfigureCache scopes operand notifications while keeping payload reads live.
-// Pair this policy with metadata-only ConfigMap and Secret watch registrations.
+// ConfigureCache keeps ConfigMap and Secret payload reads live.
+// Pair this policy with metadata-only watch registrations.
 func ConfigureCache(opts *ctrl.Options) {
-	ns := getApplicationsNamespace()
-	opts.Cache.ByObject = map[client.Object]cache.ByObject{
-		&corev1.ConfigMap{}: {Namespaces: map[string]cache.Config{
-			ns: {}, modelCacheNamespace: {}, consoleDashboardsNamespace: {},
-		}},
-		&corev1.Secret{}: {Namespaces: map[string]cache.Config{
-			ns: {}, modelCacheNamespace: {},
-		}},
-	}
 	// Typed reads must not create a second, full-object informer alongside the
 	// metadata informer. This also covers the startup upgrade runnable's client.
 	opts.Client.Cache = &client.CacheOptions{
 		DisableFor: []client.Object{&corev1.ConfigMap{}, &corev1.Secret{}},
 	}
-}
-
-func getApplicationsNamespace() string {
-	if ns := os.Getenv("APPLICATIONS_NAMESPACE"); ns != "" {
-		return ns
-	}
-	return "opendatahub"
 }
 
 func (r *KserveModuleReconciler) SetupWithManager(mgr ctrl.Manager) error {

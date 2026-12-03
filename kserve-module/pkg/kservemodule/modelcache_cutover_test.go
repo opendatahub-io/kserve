@@ -295,63 +295,33 @@ func TestModelCacheCutoverPreservesAmbiguousStaticPV(t *testing.T) {
 	}
 }
 
-func TestModelCacheCutoverListsWorkloadsThroughAPIReader(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		object  client.Object
-		check   func(*KserveModuleReconciler, context.Context, string) error
-		waitFor string
-	}{
-		{
-			name: "Pods",
-			object: &corev1.Pod{
-				Spec: corev1.PodSpec{ServiceAccountName: "kserve-localmodelnode-agent"},
-			},
-			check:   (*KserveModuleReconciler).waitForOldModelCachePods,
-			waitFor: "waiting for old ModelCache Pod test-ns/old-workload to terminate",
+func TestModelCacheCutoverListsPodsThroughAPIReader(t *testing.T) {
+	ctx := context.Background()
+	target := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "old-pod", Namespace: "test-ns"},
+		Spec: corev1.PodSpec{ServiceAccountName: "kserve-localmodelnode-agent"},
+	}
+	elsewhere := target.DeepCopy()
+	elsewhere.Namespace = modelCacheNamespace
+	r := newReconcilerWithFakeClient(target, elsewhere)
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			t.Fatal("cutover must not list Pods through the cached client")
+			return nil
 		},
-		{
-			name: "Jobs",
-			object: &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-				Labels: map[string]string{"model": "iris", "node": "worker-1"},
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: "serving.kserve.io/v1alpha1", Kind: "LocalModelNode",
-					Name: "worker-1", Controller: ptr.To(true),
-				}},
-			}},
-			check:   (*KserveModuleReconciler).removeOldModelCacheJobs,
-			waitFor: "waiting for old ModelCache Job test-ns/old-workload to terminate",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			target := tc.object.DeepCopyObject().(client.Object)
-			target.SetName("old-workload")
-			target.SetNamespace("test-ns")
-			elsewhere := target.DeepCopyObject().(client.Object)
-			elsewhere.SetNamespace(modelCacheNamespace)
-			r := newReconcilerWithFakeClient(target, elsewhere)
-			// Keep the API reader backed by the fake store, but reject cached reads.
-			r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
-				List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
-					t.Fatal("cutover must not list workloads through the cached client")
-					return nil
-				},
-			})
+	})
 
-			if err := tc.check(r, ctx, "test-ns"); err == nil || err.Error() != tc.waitFor {
-				t.Fatalf("expected %q, got %v", tc.waitFor, err)
-			}
-			if err := r.Delete(ctx, target); client.IgnoreNotFound(err) != nil {
-				t.Fatal(err)
-			}
-			if err := tc.check(r, ctx, "test-ns"); err != nil {
-				t.Fatalf("workload in another namespace blocked cutover: %v", err)
-			}
-			if err := r.Get(ctx, client.ObjectKeyFromObject(elsewhere), elsewhere); err != nil {
-				t.Fatalf("workload in another namespace was removed: %v", err)
-			}
-		})
+	if err := r.waitForOldModelCachePods(ctx, "test-ns"); err == nil || err.Error() != "waiting for old ModelCache Pod test-ns/old-pod to terminate" {
+		t.Fatalf("expected to wait for old Pod termination, got %v", err)
+	}
+	if err := r.Delete(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.waitForOldModelCachePods(ctx, "test-ns"); err != nil {
+		t.Fatalf("Pod in another namespace blocked cutover: %v", err)
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(elsewhere), elsewhere); err != nil {
+		t.Fatalf("Pod in another namespace was removed: %v", err)
 	}
 }
 
@@ -361,7 +331,15 @@ func TestModelCacheCutoverDeletesOnlyLocalModelNodeJobs(t *testing.T) {
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: "serving.kserve.io/v1alpha1", Kind: "LocalModelNode", Name: "worker-1", UID: types.UID("node-uid"), Controller: ptr.To(true)}}}}
 	sharedPVCJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "shared-import", Namespace: "test-ns",
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: "serving.kserve.io/v1alpha1", Kind: "LocalModelNamespaceCache", Name: "iris", Controller: ptr.To(true)}}}}
-	r := newReconcilerWithFakeClient(oldJob, sharedPVCJob)
+	elsewhere := oldJob.DeepCopy()
+	elsewhere.Namespace = modelCacheNamespace
+	r := newReconcilerWithFakeClient(oldJob, sharedPVCJob, elsewhere)
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			t.Fatal("cutover must not list Jobs through the cached client")
+			return nil
+		},
+	})
 	if err := r.removeOldModelCacheJobs(context.Background(), "test-ns"); err == nil {
 		t.Fatal("expected to wait for old node Job termination")
 	}
@@ -373,6 +351,9 @@ func TestModelCacheCutoverDeletesOnlyLocalModelNodeJobs(t *testing.T) {
 	}
 	if err := r.Get(context.Background(), client.ObjectKeyFromObject(sharedPVCJob), &batchv1.Job{}); err != nil {
 		t.Fatalf("shared-PVC Job was removed: %v", err)
+	}
+	if err := r.Get(context.Background(), client.ObjectKeyFromObject(elsewhere), elsewhere); err != nil {
+		t.Fatalf("Job in another namespace was removed: %v", err)
 	}
 }
 

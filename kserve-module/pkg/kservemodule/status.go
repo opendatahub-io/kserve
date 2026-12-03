@@ -341,7 +341,12 @@ func (r *KserveModuleReconciler) setReleaseStatus(ctx context.Context, kserve *p
 		return
 	}
 
-	if v := r.getPlatformVersion(ctx); v != "" {
+	v, err := r.getPlatformVersion(ctx)
+	if err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "failed to read platform version for release status")
+		return
+	}
+	if v != "" {
 		releases = append(releases, common.ComponentRelease{
 			Name:    "platform",
 			Version: v,

@@ -10,31 +10,12 @@ import (
 )
 
 func TestConfigureCache(t *testing.T) {
-	for _, ns := range []string{"", "custom-apps", modelCacheNamespace, consoleDashboardsNamespace} {
-		t.Run(ns, func(t *testing.T) {
-			t.Setenv("APPLICATIONS_NAMESPACE", ns)
-			g := NewWithT(t)
-			opts := ctrl.Options{}
-			ConfigureCache(&opts)
-			if ns == "" {
-				ns = "opendatahub"
-			}
-			for obj, config := range opts.Cache.ByObject {
-				expected := map[string]bool{ns: true, modelCacheNamespace: true}
-				if _, ok := obj.(*corev1.ConfigMap); ok {
-					expected[consoleDashboardsNamespace] = true
-				}
-				g.Expect(config.Namespaces).To(HaveLen(len(expected)))
-				for name := range expected {
-					g.Expect(config.Namespaces).To(HaveKey(name))
-				}
-				g.Expect(config.Label).To(BeNil())
-				g.Expect(config.Field).To(BeNil())
-			}
-			g.Expect(opts.Cache.ByObject).To(HaveLen(2))
-			g.Expect(opts.Client.Cache.DisableFor).To(ConsistOf(&corev1.ConfigMap{}, &corev1.Secret{}))
-		})
-	}
+	g := NewWithT(t)
+	opts := ctrl.Options{}
+	ConfigureCache(&opts)
+	g.Expect(opts.Cache.ByObject).To(BeEmpty())
+	g.Expect(opts.Cache.DefaultNamespaces).To(BeEmpty())
+	g.Expect(opts.Client.Cache.DisableFor).To(ConsistOf(&corev1.ConfigMap{}, &corev1.Secret{}))
 }
 
 func TestAllocatableNamesEqualIncludesQuantities(t *testing.T) {
