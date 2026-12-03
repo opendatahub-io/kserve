@@ -16,6 +16,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -31,6 +32,7 @@ import (
 type TestEnv struct {
 	Client     client.Client
 	Reconciler *kservemodule.KserveModuleReconciler
+	Cache      cache.Cache
 }
 
 func SetupTestEnv(ctx context.Context) *TestEnv {
@@ -56,11 +58,13 @@ func SetupTestEnv(ctx context.Context) *TestEnv {
 	cli, err := client.New(cfg, client.Options{Scheme: scheme})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+	opts := ctrl.Options{
 		Scheme:         scheme,
 		Metrics:        metricsserver.Options{BindAddress: "0"},
 		LeaderElection: false,
-	})
+	}
+	kservemodule.ConfigureCache(&opts)
+	mgr, err := ctrl.NewManager(cfg, opts)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 	CreateCRD(ctx, cli, "operators.coreos.com", "v1alpha1", "Subscription", apiextensionsv1.NamespaceScoped)
@@ -100,6 +104,7 @@ func SetupTestEnv(ctx context.Context) *TestEnv {
 	return &TestEnv{
 		Client:     cli,
 		Reconciler: reconciler,
+		Cache:      mgr.GetCache(),
 	}
 }
 
@@ -115,6 +120,13 @@ data:
   ingress: "{}"
   service: "{}"
   oauthProxy: '{"image":"registry.example.com/oauth-proxy:latest","memoryRequest":"64Mi","memoryLimit":"128Mi","cpuRequest":"100m","cpuLimit":"200m"}'
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kserve-webhook-server-secret
+data:
+  value: ZXhwZWN0ZWQ=
 `
 	modelCtrlManifest := `apiVersion: v1
 kind: ConfigMap

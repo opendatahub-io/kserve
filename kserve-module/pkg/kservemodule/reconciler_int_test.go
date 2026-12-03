@@ -812,6 +812,9 @@ var _ = Describe("KserveModule Reconciler", func() {
 				Expect(client.IgnoreNotFound(testEnv.Client.Delete(ctx, ns))).To(Succeed())
 			})
 
+			// Reuse this namespace lifecycle: envtest cannot finalize and recreate it.
+			assertMetadataScope(ctx, "ConfigMap", &corev1.ConfigMap{Data: map[string]string{"probe": "payload"}}, ns.Name, true)
+			assertMetadataScope(ctx, "Secret", &corev1.Secret{Data: map[string][]byte{"probe": []byte("payload")}}, ns.Name, false)
 			triggerReconcile(ctx, cr, "console-dashboards-with-ns")
 
 			Eventually(func(g Gomega) {
@@ -1137,4 +1140,139 @@ func releaseModelExpressServer(ctx SpecContext, mxs *unstructured.Unstructured) 
 	})
 	Expect(client.IgnoreNotFound(err)).To(Succeed())
 	deleteAndWaitGone(ctx, mxs)
+}
+
+var _ = Describe("ConfigMap and Secret metadata cache", func() {
+	DescribeTable("keeps payload reads live and notifications namespace-scoped", func(ctx SpecContext, kind string, template client.Object) {
+		outside := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "outside-cache-"}}
+		Expect(testEnv.Client.Create(ctx, outside)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { Expect(testEnv.Client.Delete(ctx, outside)).To(Succeed()) })
+		for _, ns := range []string{"opendatahub", "model-serving-cache", outside.Name} {
+			err := testEnv.Client.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+			Expect(err == nil || k8serr.IsAlreadyExists(err)).To(BeTrue())
+			assertMetadataScope(ctx, kind, template, ns, ns != outside.Name)
+		}
+	},
+		Entry("ConfigMaps", "ConfigMap", &corev1.ConfigMap{Data: map[string]string{"probe": "payload"}}),
+		Entry("Secrets", "Secret", &corev1.Secret{Data: map[string][]byte{"probe": []byte("payload")}}),
+	)
+
+	DescribeTable("self-heals owned objects after data edits, metadata removal and deletion", func(ctx SpecContext, kind, name, field string) {
+		testEnv.Reconciler.Deployer = kservemodule.NewDeployer()
+		cr := readyCacheWatchCR(ctx)
+		obj := &unstructured.Unstructured{}
+		obj.SetAPIVersion("v1")
+		obj.SetKind(kind)
+		key := client.ObjectKey{Namespace: "opendatahub", Name: name}
+		Expect(testEnv.Client.Get(ctx, key, obj)).To(Succeed())
+		Expect(metav1.IsControlledBy(obj, cr)).To(BeTrue())
+		original := obj.DeepCopy()
+		for _, change := range []string{"data", "labels", "owners", "delete"} {
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				if err := testEnv.Client.Get(ctx, key, obj); err != nil {
+					return err
+				}
+				switch change {
+				case "data":
+					value := "e30="
+					if kind == "ConfigMap" {
+						value = `{"cacheProbe":true}`
+					}
+					Expect(unstructured.SetNestedField(obj.Object, value, "data", field)).To(Succeed())
+				case "labels":
+					obj.SetLabels(nil)
+				case "owners":
+					obj.SetOwnerReferences(nil)
+				case "delete":
+					return testEnv.Client.Delete(ctx, obj)
+				}
+				return testEnv.Client.Update(ctx, obj)
+			})).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(testEnv.Client.Get(ctx, key, obj)).To(Succeed())
+				g.Expect(obj.Object["data"]).To(Equal(original.Object["data"]))
+				g.Expect(obj.GetLabels()).To(Equal(original.GetLabels()))
+				g.Expect(obj.GetOwnerReferences()).To(Equal(original.GetOwnerReferences()))
+			}).WithContext(ctx).WithTimeout(5*time.Second).Should(Succeed(), change)
+		}
+	},
+		Entry("ConfigMaps", "ConfigMap", "inferenceservice-config", "ingress"),
+		Entry("Secrets", "Secret", "kserve-webhook-server-secret", "value"),
+	)
+
+	It("observes unlabelled external platform config data updates and delete/recreate", func(ctx SpecContext) {
+		testEnv.Reconciler.Deployer = kservemodule.NewDeployer()
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "odh-kserve-config", Namespace: "opendatahub"}, Data: map[string]string{"platformVersion": "9.1.0"}}
+		Expect(testEnv.Client.Create(ctx, cm)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { Expect(client.IgnoreNotFound(testEnv.Client.Delete(ctx, cm))).To(Succeed()) })
+		readyCacheWatchCR(ctx, fixture.WithAnnotation("platform.opendatahub.io/version", "9.4.0"))
+		for _, version := range []string{"9.2.0", "", "9.3.0"} {
+			prefix := map[string]string{"9.2.0": "v9-2-0", "": "v9-4-0", "9.3.0": "v9-3-0"}[version]
+			csr := &unstructured.Unstructured{}
+			csr.SetAPIVersion("serving.kserve.io/v1alpha1")
+			csr.SetKind("ClusterServingRuntime")
+			key := client.ObjectKey{Name: prefix + "-csr-kserve-vllm-cuda"}
+			Expect(k8serr.IsNotFound(testEnv.Client.Get(ctx, key, csr))).To(BeTrue())
+			switch version {
+			case "":
+				Expect(testEnv.Client.Delete(ctx, cm)).To(Succeed())
+			case "9.3.0":
+				cm = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: cm.Name, Namespace: cm.Namespace}, Data: map[string]string{"platformVersion": version}}
+				Expect(testEnv.Client.Create(ctx, cm)).To(Succeed())
+			default:
+				cm.Data["platformVersion"] = version
+				Expect(testEnv.Client.Update(ctx, cm)).To(Succeed())
+			}
+			Eventually(func() error {
+				return testEnv.Client.Get(ctx, key, csr)
+			}).WithContext(ctx).WithTimeout(5 * time.Second).Should(Succeed())
+			Expect(cm.Labels).To(BeEmpty())
+			Expect(cm.OwnerReferences).To(BeEmpty())
+		}
+	})
+})
+
+func assertMetadataScope(ctx SpecContext, kind string, template client.Object, ns string, allowed bool) {
+	obj := template.DeepCopyObject().(client.Object)
+	obj.SetNamespace(ns)
+	obj.SetGenerateName("cache-probe-")
+	Expect(testEnv.Client.Create(ctx, obj)).To(Succeed())
+	DeferCleanup(func(ctx SpecContext) { Expect(testEnv.Client.Delete(ctx, obj)).To(Succeed()) })
+	key := client.ObjectKeyFromObject(obj)
+	live := template.DeepCopyObject().(client.Object)
+	Expect(testEnv.Reconciler.Get(ctx, key, live)).To(Succeed())
+	switch got := live.(type) {
+	case *corev1.ConfigMap:
+		Expect(got.Data).To(Equal(template.(*corev1.ConfigMap).Data))
+	case *corev1.Secret:
+		Expect(got.Data).To(Equal(template.(*corev1.Secret).Data))
+	}
+	meta := &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: kind}}
+	if !allowed {
+		Expect(testEnv.Cache.Get(ctx, key, meta)).To(MatchError(ContainSubstring("unknown namespace")))
+	} else {
+		Eventually(func(g Gomega) {
+			g.Expect(testEnv.Cache.Get(ctx, key, meta)).To(Succeed())
+			g.Expect(meta.ResourceVersion).To(Equal(obj.GetResourceVersion()))
+		}).WithContext(ctx).Should(Succeed())
+	}
+}
+
+func readyCacheWatchCR(ctx SpecContext, opts ...fixture.KserveOption) *platformv1alpha1.Kserve {
+	for _, name := range []string{"kserve-controller-manager", "llmisvc-controller-manager", "odh-model-controller", "model-serving-api"} {
+		createReadyDeployment(ctx, name, "opendatahub")
+		Eventually(func(g Gomega) {
+			dep := &appsv1.Deployment{}
+			g.Expect(testEnv.Reconciler.Get(ctx, client.ObjectKey{Name: name, Namespace: "opendatahub"}, dep)).To(Succeed())
+			g.Expect(dep.Status.AvailableReplicas).To(Equal(int32(1)))
+		}).WithContext(ctx).Should(Succeed())
+	}
+	cr := fixture.KserveCR(opts...)
+	Expect(testEnv.Client.Create(ctx, cr)).To(Succeed())
+	DeferCleanup(func(ctx SpecContext) { deleteAndWaitGone(ctx, cr) })
+	Eventually(func(g Gomega) {
+		g.Expect(testEnv.Client.Get(ctx, client.ObjectKeyFromObject(cr), cr)).To(Succeed())
+		g.Expect(cr.Status.Phase).To(Equal(common.PhaseReady))
+	}).WithContext(ctx).Should(Succeed())
+	return cr
 }

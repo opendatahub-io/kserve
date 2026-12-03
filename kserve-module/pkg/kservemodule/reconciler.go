@@ -566,12 +566,8 @@ func (r *KserveModuleReconciler) getApplicationsNamespace() string {
 		return r.applicationsNamespace
 	}
 
-	if ns := os.Getenv("APPLICATIONS_NAMESPACE"); ns != "" {
-		r.applicationsNamespace = ns
-		return ns
-	}
-
-	return "opendatahub"
+	r.applicationsNamespace = getApplicationsNamespace()
+	return r.applicationsNamespace
 }
 
 func (r *KserveModuleReconciler) componentNamespace(comp componentConfig) string {
