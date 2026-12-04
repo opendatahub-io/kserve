@@ -71,6 +71,10 @@ patches:
     kind: ClusterStorageContainer
     name: default
   path: patches/set-resources-storagecontainer-patch.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-tokenizer
+  path: patches/config-tokenizer-runasnonroot-patch.yaml
 
 replacements:
 - source:
