@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/opendatahub-io/odh-platform-utilities/api/common"
 	"github.com/opendatahub-io/odh-platform-utilities/pkg/cluster"
@@ -37,6 +38,95 @@ func testKserveWithModelCache(managementState common.ManagementState, cacheSize 
 		},
 	}
 	return kserve
+}
+
+func TestModelCacheResize(t *testing.T) {
+	for _, tt := range []struct {
+		name, blocked string
+		phase         corev1.PodPhase
+	}{
+		{"resize", "", corev1.PodRunning},
+		{"agent Pod", "", corev1.PodRunning},
+		{"terminal agent Pod", "", corev1.PodSucceeded},
+		{"PVC ownership", "unexpected ownership", corev1.PodRunning},
+		{"unexpected Job", "unexpected Job", corev1.PodRunning},
+		{"unowned Pod", "unexpected Pod", corev1.PodRunning},
+		{"orphan permission Pod", "unexpected Pod", corev1.PodRunning},
+		{"wrong Job UID", "unexpected Pod", corev1.PodRunning},
+		{"Succeeded orphan", "unexpected Pod", corev1.PodSucceeded},
+		{"Failed orphan", "unexpected Pod", corev1.PodFailed},
+		{"zero size", "greater than zero", corev1.PodRunning},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := context.Background()
+			cr := testKserveWithModelCache(common.Managed, "100Gi", nil)
+			storage, err := buildModelCacheResources(cr, modelCacheNamespace)
+			g.Expect(err).NotTo(HaveOccurred())
+			labels := map[string]string{odhLabels.PlatformPartOf: KserveComponentName}
+			storage[0].SetLabels(labels)
+			storage[1].SetLabels(labels)
+			ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: localModelNodeAgentDaemonSetName, Namespace: modelCacheNamespace, Labels: labels}}
+			controller := true
+			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "a-permission-job", Namespace: modelCacheNamespace, UID: "job",
+				Labels:          map[string]string{"fix-permissions": "true"},
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: "serving.kserve.io/v1alpha1", Kind: "LocalModelNode", Controller: &controller}}}}
+			job.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "models", VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: modelCachePVCName},
+			}}}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "permission-pod", Namespace: modelCacheNamespace,
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))}},
+				Spec: job.Spec.Template.Spec, Status: corev1.PodStatus{Phase: tt.phase}}
+			objects := []client.Object{ds, &storage[0], &storage[1], job, pod}
+			*cr.Spec.ModelCache.CacheSize = resource.MustParse("200Gi")
+			waitForPod := "unexpected Pod"
+			switch tt.name {
+			case "agent Pod", "terminal agent Pod":
+				pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ds, appsv1.SchemeGroupVersion.WithKind("DaemonSet"))}
+				waitForPod = "release shared ModelCache claim"
+			case "PVC ownership":
+				storage[1].SetLabels(nil)
+			case "unexpected Job":
+				other := job.DeepCopy() // Validate all Jobs, even after a valid first entry.
+				other.Name, other.Labels = "z-debug-job", nil
+				objects = append(objects, other)
+			case "unowned Pod":
+				pod.OwnerReferences = nil
+			case "orphan permission Pod", "Succeeded orphan", "Failed orphan":
+				objects = append(objects[:3], pod)
+			case "wrong Job UID":
+				job.UID = "different-job"
+			case "zero size":
+				*cr.Spec.ModelCache.CacheSize = resource.MustParse("0")
+			}
+			r := newReconcilerWithFakeClient(objects...)
+			cli := r.Client.(client.WithWatch)
+			var deleted []string
+			r.Client = interceptor.NewClient(cli, interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				deleted = append(deleted, obj.GetName())
+				return c.Delete(ctx, obj, opts...)
+			}})
+			if tt.blocked != "" {
+				for range 2 {
+					g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring(tt.blocked)))
+					g.Expect(deleted).To(BeEmpty())
+				}
+				return
+			}
+			g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring("node agents")))
+			g.Expect(deleted).To(Equal([]string{ds.Name}))
+			g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring("permission Job")))
+			g.Expect(deleted).To(Equal([]string{ds.Name, job.Name}))
+			g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring(waitForPod)))
+			g.Expect(deleted).To(HaveLen(2))
+			g.Expect(cli.Delete(ctx, pod)).To(Succeed()) // Simulate normal garbage collection.
+			for _, name := range []string{modelCachePVCName, modelCachePVName} {
+				g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring("storage " + name)))
+			}
+			g.Expect(deleted).To(Equal([]string{ds.Name, job.Name, modelCachePVCName, modelCachePVName}))
+			g.Expect(r.prepareModelCacheResize(ctx, cr)).To(Succeed())
+		})
+	}
 }
 
 func TestIsModelCacheEnabled(t *testing.T) {
