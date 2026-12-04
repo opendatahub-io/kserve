@@ -361,6 +361,7 @@ func newReconcilerWithFakeClient(objects ...client.Object) *KserveModuleReconcil
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(allObjects...).Build()
 	return &KserveModuleReconciler{
 		Client:                cli,
+		apiReader:             cli,
 		Scheme:                scheme,
 		applicationsNamespace: "test-ns",
 	}

@@ -1,17 +1,115 @@
 package kservemodule
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"testing"
 
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/opendatahub-io/odh-platform-utilities/api/common"
+	"github.com/opendatahub-io/odh-platform-utilities/pkg/cluster"
 	"github.com/opendatahub-io/odh-platform-utilities/pkg/controller/conditions"
+	"github.com/opendatahub-io/odh-platform-utilities/pkg/deploy"
 
 	platformv1alpha1 "github.com/opendatahub-io/kserve-module/pkg/apis/v1alpha1"
 )
+
+func TestReconcilePlatformConfigReadFailureClearsReady(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	cr := &platformv1alpha1.Kserve{ObjectMeta: metav1.ObjectMeta{
+		Name: platformv1alpha1.KserveInstanceName, Generation: 1,
+		Finalizers: []string{ModuleFinalizerName},
+	}}
+	markAllHealthy(newConditionManager(cr))
+	cr.Status.Phase = common.PhaseReady
+	cr.Status.ObservedGeneration = cr.Generation
+	cr.Generation++ // A spec update has not yet been applied.
+	cr.Spec.EnableLLMInferenceServiceConsoleDashboards = ptr.To(false)
+	r := newReconcilerWithFakeClient()
+	g.Expect(apiextensionsv1.AddToScheme(r.Scheme)).To(Succeed())
+	cli := fake.NewClientBuilder().WithScheme(r.Scheme).WithStatusSubresource(cr).WithObjects(cr).Build()
+	readErr := errors.New("temporary platform ConfigMap read failure")
+	r.Client = interceptor.NewClient(cli, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok && key.Name == platformVersionConfigMap {
+				return readErr
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	r.apiReader = cli
+	r.SetClusterType(cluster.ClusterTypeOpenShift)
+	r.Deployer = unexpectedDeployer{t: t}
+
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cr)})
+	g.Expect(errors.Is(err, readErr)).To(BeTrue())
+	g.Expect(cli.Get(ctx, client.ObjectKeyFromObject(cr), cr)).To(Succeed())
+	g.Expect(cr.Status.ObservedGeneration).To(Equal(cr.Generation))
+	g.Expect(cr.Status.Phase).To(Equal(common.PhaseNotReady))
+	for _, conditionType := range []common.ConditionType{common.ConditionTypeReady, common.ConditionTypeProvisioningSucceeded} {
+		condition := conditions.FindStatusCondition(cr, string(conditionType))
+		g.Expect(condition).NotTo(BeNil())
+		g.Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(condition.Message).To(ContainSubstring(readErr.Error()))
+	}
+}
+
+func TestUpdateStatusRetriesLatePlatformConfigReadFailure(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	cr := &platformv1alpha1.Kserve{ObjectMeta: metav1.ObjectMeta{Name: platformv1alpha1.KserveInstanceName}}
+	condMgr := newConditionManager(cr)
+	markAllHealthy(condMgr)
+	cr.Status.Phase = common.PhaseReady
+	previous := common.ComponentReleaseStatus{Releases: []common.ComponentRelease{{Name: "platform", Version: "9.1.0"}}}
+	cr.SetReleaseStatus(previous)
+	r := newReconcilerWithFakeClient()
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: platformVersionConfigMap, Namespace: r.getApplicationsNamespace()}, Data: map[string]string{platformVersionConfigMapKey: "9.2.0"}}
+	cli := fake.NewClientBuilder().WithScheme(r.Scheme).WithStatusSubresource(cr).WithObjects(cr, cm).Build()
+	readErr := errors.New("temporary release-status ConfigMap read failure")
+	reads := 0
+	r.Client = interceptor.NewClient(cli, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok && key.Name == platformVersionConfigMap {
+				reads++
+				if reads == 2 {
+					return readErr
+				}
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	r.SetClusterType(cluster.ClusterTypeOpenShift)
+
+	prefix, err := r.getVersionPrefix(ctx, cr)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(prefix).To(Equal("v9-2-0"))
+	g.Expect(errors.Is(r.updateStatus(ctx, cr, condMgr), readErr)).To(BeTrue())
+	g.Expect(reads).To(Equal(2))
+	g.Expect(cli.Get(ctx, client.ObjectKeyFromObject(cr), cr)).To(Succeed())
+	g.Expect(cr.GetReleaseStatus()).To(Equal(&previous))
+	g.Expect(cr.Status.Phase).To(Equal(common.PhaseReady))
+	g.Expect(r.updateStatus(ctx, cr, newConditionManager(cr))).To(Succeed())
+	g.Expect(cr.GetReleaseStatus().Releases).To(ContainElement(common.ComponentRelease{Name: "platform", Version: "9.2.0"}))
+}
+
+type unexpectedDeployer struct{ t *testing.T }
+
+func (d unexpectedDeployer) Deploy(context.Context, deploy.DeployInput) error {
+	d.t.Fatal("must not deploy after a platform ConfigMap read failure")
+	return nil
+}
 
 func TestNewConditionManager_InitializesConditions(t *testing.T) {
 	g := NewWithT(t)
