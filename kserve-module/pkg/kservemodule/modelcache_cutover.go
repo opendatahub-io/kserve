@@ -115,7 +115,8 @@ func (r *KserveModuleReconciler) deleteOldModelCacheObject(ctx context.Context, 
 
 func (r *KserveModuleReconciler) waitForOldModelCachePods(ctx context.Context, namespace string) error {
 	pods := &corev1.PodList{}
-	if err := r.List(ctx, pods, client.InNamespace(namespace)); err != nil {
+	// These cutover checks must not start a cluster-wide workload informer.
+	if err := r.apiReader.List(ctx, pods, client.InNamespace(namespace)); err != nil {
 		return fmt.Errorf("listing old ModelCache Pods: %w", err)
 	}
 	for i := range pods.Items {
@@ -131,7 +132,8 @@ func (r *KserveModuleReconciler) waitForOldModelCachePods(ctx context.Context, n
 
 func (r *KserveModuleReconciler) removeOldModelCacheJobs(ctx context.Context, namespace string) error {
 	jobs := &batchv1.JobList{}
-	if err := r.List(ctx, jobs, client.InNamespace(namespace)); err != nil {
+	// Read on demand rather than retaining Jobs in a cluster-wide informer.
+	if err := r.apiReader.List(ctx, jobs, client.InNamespace(namespace)); err != nil {
 		return fmt.Errorf("listing old ModelCache Jobs: %w", err)
 	}
 	for i := range jobs.Items {

@@ -69,6 +69,7 @@ func main() {
 		LeaderElectionNamespace: leaderNS,
 	}
 
+	kservemodule.ConfigureCache(&mgrOpts)
 	restCfg := ctrl.GetConfigOrDie()
 
 	mgr, err := ctrl.NewManager(restCfg, mgrOpts)
