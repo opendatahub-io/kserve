@@ -13,20 +13,194 @@
 # limitations under the License.
 
 import io
+import json
 import os
 import tempfile
 import binascii
 import unittest.mock as mock
 import mimetypes
+import socket
 from pathlib import Path
 
 import pytest
+import requests
 
 from kserve_storage import Storage
+from kserve_storage.kserve_storage import (
+    _pinned_http_get,
+    _pinned_http_get_with_redirects,
+    _resolve_http_storage_uri,
+)
 
 STORAGE_MODULE = "kserve_storage.kserve_storage"
 HTTPS_URI_TARGZ = "https://foo.bar/model.tar.gz"
 HTTPS_URI_TARGZ_WITH_QUERY = HTTPS_URI_TARGZ + "?foo=bar"
+
+
+@pytest.fixture(autouse=True)
+def mock_public_http_dns(monkeypatch):
+    """Keep HTTP unit tests independent from the host's DNS availability."""
+    monkeypatch.setattr(
+        f"{STORAGE_MODULE}.socket.getaddrinfo",
+        lambda *_args: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "http://127.0.0.1/model",
+        "http://169.254.169.254/latest/meta-data",
+        "http://10.0.0.1/model",
+        "http://100.64.0.1/model",
+        "http://100.127.255.254/model",
+        "http://0.1.2.3/model",
+        "http://240.0.0.1/model",
+        "http://255.255.255.255/model",
+        "http://[::ffff:127.0.0.1]/model",
+        "http://192.0.2.1/model",
+        "http://198.18.0.1/model",
+        "http://203.0.113.1/model",
+        "http://192.88.99.1/model",
+        "http://[2001::1]/model",
+        "http://[64:ff9b::1]/model",
+        "https://kubernetes.default.svc/api",
+    ],
+)
+def test_http_storage_uri_rejects_internal_targets(uri):
+    with pytest.raises(RuntimeError, match="blocked host or IP"):
+        _resolve_http_storage_uri(uri)
+
+
+def test_http_storage_uri_rejects_private_dns(monkeypatch):
+    monkeypatch.setattr(
+        "kserve_storage.kserve_storage.socket.getaddrinfo",
+        lambda *_args: [(2, 1, 6, "", ("169.254.169.254", 443))],
+    )
+    with pytest.raises(RuntimeError, match="blocked host or IP"):
+        _resolve_http_storage_uri("https://evil.example/model")
+
+
+def test_http_storage_uri_fails_closed_when_dns_resolution_fails(monkeypatch):
+    def fail_resolution(*_args):
+        raise socket.gaierror(-3, "Temporary failure in name resolution")
+
+    monkeypatch.setattr(f"{STORAGE_MODULE}.socket.getaddrinfo", fail_resolution)
+    with pytest.raises(RuntimeError, match="Unable to safely resolve"):
+        _resolve_http_storage_uri("https://unresolved.example/model")
+
+
+def test_http_storage_uri_rejects_redirect_to_internal_target(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        f"{STORAGE_MODULE}.socket.getaddrinfo",
+        lambda *_args: [(2, 1, 6, "", ("93.184.216.34", 443))],
+    )
+    response = mock.MagicMock()
+    response.status_code = 302
+    response.headers = {"Location": "http://169.254.169.254/latest/meta-data"}
+    monkeypatch.setattr(
+        f"{STORAGE_MODULE}.requests.Session.get", mock.Mock(return_value=response)
+    )
+
+    with pytest.raises(RuntimeError, match="blocked host or IP"):
+        Storage._download_from_uri("https://example.com/model", str(tmp_path))
+    response.close.assert_called_once()
+
+
+def test_http_storage_uri_strips_sensitive_headers_on_cross_origin_redirect(
+    monkeypatch, tmp_path
+):
+    redirect = mock.MagicMock()
+    redirect.status_code = 302
+    redirect.headers = {"Location": "https://other.example/model"}
+    success = MockHttpResponse(
+        status_code=200,
+        raw=b"model",
+        content_type="application/octet-stream",
+    )
+    request = mock.Mock(side_effect=[redirect, success])
+    monkeypatch.setattr(f"{STORAGE_MODULE}.requests.Session.get", request)
+    headers = {
+        "Authorization": "Bearer secret",
+        "Cookie": "session=secret",
+        "Proxy-Authorization": "Basic secret",
+        "X-Model-Header": "preserved",
+    }
+
+    with mock.patch.dict(os.environ, {"example.com-headers": json.dumps(headers)}):
+        Storage._download_from_uri("https://example.com/model", str(tmp_path))
+
+    redirected_headers = request.call_args_list[1].kwargs["headers"]
+    assert redirected_headers == {"X-Model-Header": "preserved"}
+    redirect.close.assert_called_once()
+
+
+@pytest.mark.parametrize("status_code", [300, 301, 302, 303, 307, 308])
+def test_http_storage_uri_rejects_redirect_without_location(monkeypatch, status_code):
+    response = mock.MagicMock(status_code=status_code, headers={})
+    monkeypatch.setattr(
+        f"{STORAGE_MODULE}._pinned_http_get", mock.Mock(return_value=response)
+    )
+
+    with pytest.raises(RuntimeError, match="missing a Location header"):
+        _pinned_http_get_with_redirects("https://example.com/model")
+    response.close.assert_called_once()
+
+
+def test_http_storage_uri_rejects_use_proxy_response(monkeypatch):
+    response = mock.MagicMock(status_code=305, headers={"Location": "http://proxy"})
+    monkeypatch.setattr(
+        f"{STORAGE_MODULE}._pinned_http_get", mock.Mock(return_value=response)
+    )
+
+    with pytest.raises(RuntimeError, match="305 Use Proxy"):
+        _pinned_http_get_with_redirects("https://example.com/model")
+    response.close.assert_called_once()
+
+
+def test_http_storage_uri_pins_validated_ip_against_dns_rebinding(monkeypatch):
+    lookups = 0
+
+    def changing_dns(*_args):
+        nonlocal lookups
+        lookups += 1
+        address = "93.184.216.34" if lookups == 1 else "10.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))]
+
+    captured = {}
+
+    def fake_adapter_send(adapter, request, *args, **kwargs):
+        captured["url"] = request.url
+        captured["host"] = request.headers["Host"]
+        _, pool_kwargs = adapter.build_connection_pool_key_attributes(request, True)
+        captured["server_hostname"] = pool_kwargs["server_hostname"]
+        captured["assert_hostname"] = pool_kwargs["assert_hostname"]
+        return MockHttpResponse(
+            status_code=200,
+            raw=b"model",
+            content_type="application/octet-stream",
+        )
+
+    def fake_session_get(session, uri, **kwargs):
+        request = requests.Request("GET", uri, headers=kwargs.get("headers")).prepare()
+        return session.adapters["https://"].send(request)
+
+    monkeypatch.setattr(f"{STORAGE_MODULE}.socket.getaddrinfo", changing_dns)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", fake_adapter_send)
+    monkeypatch.setattr(requests.Session, "get", fake_session_get)
+
+    _pinned_http_get("https://rebind.example/model", stream=True, timeout=30)
+
+    assert lookups == 1
+    assert captured == {
+        "url": "https://93.184.216.34/model",
+        "host": "rebind.example",
+        "server_hostname": "rebind.example",
+        "assert_hostname": "rebind.example",
+    }
+
 
 # *.tar.gz contains a single empty file model.pth
 FILE_TAR_GZ_RAW = binascii.unhexlify(
@@ -90,7 +264,7 @@ class MockHttpResponse(object):
 
 
 @mock.patch(
-    "requests.get",
+    f"{STORAGE_MODULE}._pinned_http_get",
     return_value=MockHttpResponse(
         status_code=200, content_type="application/octet-stream"
     ),
@@ -105,7 +279,7 @@ def test_http_uri_path(_):
 
 
 @mock.patch(
-    "requests.get",
+    f"{STORAGE_MODULE}._pinned_http_get",
     return_value=MockHttpResponse(
         status_code=200, content_type="application/octet-stream"
     ),
@@ -231,7 +405,7 @@ def test_http_uri_paths(uri, response, expected_error):
                 assert Storage.download(uri, out_dir=out_dir) == out_dir
                 assert os.path.exists(os.path.join(out_dir, "model.pth"))
 
-    mock.patch("requests.get", return_value=response)(test)()
+    mock.patch(f"{STORAGE_MODULE}._pinned_http_get", return_value=response)(test)()
 
 
 def test_storage_blob_exception():
