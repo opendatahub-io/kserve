@@ -86,5 +86,9 @@ include Makefile.quality.mk
 include Makefile.image.mk
 include Makefile.dev.mk
 
+# Manifest lint profile registry (kube-linter): defines the
+# lint-manifests/<profile> targets and the aggregate lint-manifests target.
+include hack/lint-manifests.mk
+
 # Optional local/downstream overrides (ignored if absent)
 -include Makefile.overrides.mk
