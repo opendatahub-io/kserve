@@ -74,19 +74,6 @@ func TestSchedulerDestinationRuleAppliesOutlierDetection(t *testing.T) {
 		t.Errorf("maxEjectionPercent = %d, want 100", got)
 	}
 
-	// Outlier detection alone does not notice a stopped node, where the stream goes
-	// quiet instead of being refused.
-	connectionPool := dr.Spec.GetTrafficPolicy().GetConnectionPool()
-	if connectionPool == nil {
-		t.Fatal("scheduler DestinationRule must configure the connection pool, otherwise a silent endpoint is never treated as failing")
-	}
-	if got := connectionPool.GetTcp().GetConnectTimeout().AsDuration(); got != time.Second {
-		t.Errorf("connectTimeout = %v, want 1s", got)
-	}
-	if got := connectionPool.GetHttp().GetMaxRequestsPerConnection(); got != 1 {
-		t.Errorf("maxRequestsPerConnection = %d, want 1", got)
-	}
-
 	// The policy only takes effect if it lands on the cluster the gateway uses for ext_proc.
 	if want := "qwen-epp-service.prod.svc.cluster.local"; dr.Spec.GetHost() != want {
 		t.Errorf("host = %q, want %q", dr.Spec.GetHost(), want)
@@ -107,9 +94,6 @@ func TestSchedulerDestinationRuleKeptWithoutTLS(t *testing.T) {
 	}
 	if dr.Spec.GetTrafficPolicy().GetOutlierDetection() == nil {
 		t.Error("outlier detection must be present even when TLS is disabled")
-	}
-	if dr.Spec.GetTrafficPolicy().GetConnectionPool() == nil {
-		t.Error("connection pool settings must be present even when TLS is disabled")
 	}
 	if want := "qwen-epp-service.prod.svc.cluster.local"; dr.Spec.GetHost() != want {
 		t.Errorf("host = %q, want %q", dr.Spec.GetHost(), want)

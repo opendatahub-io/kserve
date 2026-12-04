@@ -195,7 +195,6 @@ func (r *LLMISVCReconciler) reconcileIstioDestinationRuleForScheduler(ctx contex
 func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, enableTLS bool) (*istioapi.DestinationRule, error) {
 	trafficPolicy := &istionetworking.TrafficPolicy{
 		OutlierDetection: newSchedulerOutlierDetection(),
-		ConnectionPool:   newSchedulerConnectionPool(),
 	}
 	if enableTLS {
 		trafficPolicy.Tls = newIstioTlsSettings(schedulerTlsRotationEnabled(llmSvc), "")
@@ -410,29 +409,6 @@ func newSchedulerOutlierDetection() *istionetworking.OutlierDetection {
 		// Fail-open EPP, typically one replica. Envoy skips an ejection that would
 		// exceed this cap, so a single-endpoint cluster needs 100 to eject at all.
 		MaxEjectionPercent: 100,
-	}
-}
-
-// newSchedulerConnectionPool returns connection settings for the scheduler cluster.
-//
-// Outlier detection alone does not cover a dead node: the node does not refuse
-// connections, so the ext_proc stream simply goes quiet and no local-origin
-// failure is recorded, leaving the endpoint in rotation. Capping the connect
-// timeout surfaces a silent endpoint as a connection failure, and dialing a new
-// connection per request stops requests from being multiplexed onto a stream that
-// has already gone quiet. Together these reduced failed requests on a stopped node
-// from 608 to 22 in measurement.
-//
-// The cost is one TLS handshake per ext_proc stream instead of connection reuse,
-// measured at roughly one extra EPP core at 1000 requests per second.
-func newSchedulerConnectionPool() *istionetworking.ConnectionPoolSettings {
-	return &istionetworking.ConnectionPoolSettings{
-		Tcp: &istionetworking.ConnectionPoolSettings_TCPSettings{
-			ConnectTimeout: durationpb.New(time.Second),
-		},
-		Http: &istionetworking.ConnectionPoolSettings_HTTPSettings{
-			MaxRequestsPerConnection: 1,
-		},
 	}
 }
 
