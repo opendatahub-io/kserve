@@ -1501,7 +1501,7 @@ var _ = Describe("LocalModelNode OCP platform hooks", func() {
 			Eventually(func() bool {
 				err := k8sClient.List(ctx, jobs, client.InNamespace(modelCacheNamespace), client.MatchingLabels(fixLabels))
 				return err == nil && len(jobs.Items) == 1
-			}, timeout, interval).Should(BeTrue(),
+			}, 30*time.Second, interval).Should(BeTrue(),
 				"Permission fix job should be created when a subdirectory carries MCS categories")
 
 			isModelRootWritable = func() bool { return true }
