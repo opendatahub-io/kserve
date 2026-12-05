@@ -301,6 +301,15 @@ func modelControllerPostRender(ctx context.Context, r *KserveModuleReconciler,
 		log.Info("versioned ClusterServingRuntimes", "prefix", r.versionPrefix, "stamped", stampedCount, "total", beforeCSR)
 	}
 
+	applicationsNS := r.getApplicationsNamespace()
+	retargeted, err := retargetServiceMonitorServerNames(result, applicationsNS)
+	if err != nil {
+		return nil, fmt.Errorf("retargeting ServiceMonitor serverNames: %w", err)
+	}
+	if retargeted > 0 {
+		log.Info("retargeted ServiceMonitor TLS serverNames", "namespace", applicationsNS, "endpoints", retargeted)
+	}
+
 	return result, nil
 }
 

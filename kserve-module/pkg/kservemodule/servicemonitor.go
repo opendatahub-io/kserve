@@ -1,0 +1,94 @@
+package kservemodule
+
+import (
+	"fmt"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+// retargetServiceMonitorServerNames rewrites the namespace segment of every
+// ServiceMonitor endpoint's tlsConfig.serverName to applicationsNS, and reports
+// how many endpoints it changed.
+//
+// The component manifests resolve serverName with a kustomize `replacements`
+// block that copies the metrics Service's namespace into the string, so the
+// rendered value freezes whichever namespace the kustomization declared
+// (odh-model-controller-system, then opendatahub). The real applications
+// namespace is only applied afterwards, by a namespace transformer that rewrites
+// metadata.namespace plus RBAC and webhook references -- serverName is an opaque
+// string to it. On a cluster whose applications namespace is anything else
+// (redhat-ods-applications on RHOAI) the scrape then asks TLS for a name the
+// service-CA certificate does not carry, and the target stays down with an x509
+// hostname mismatch.
+//
+// Only cluster-local Service DNS names are rewritten; see retargetServiceDNSName.
+func retargetServiceMonitorServerNames(resources []unstructured.Unstructured, applicationsNS string) (int, error) {
+	if applicationsNS == "" {
+		return 0, nil
+	}
+
+	retargeted := 0
+	for i := range resources {
+		if resources[i].GroupVersionKind().GroupKind() != serviceMonitorGK {
+			continue
+		}
+		name := resources[i].GetName()
+
+		// NestedSlice deep-copies, so the endpoints have to be written back.
+		endpoints, found, err := unstructured.NestedSlice(resources[i].Object, "spec", "endpoints")
+		if err != nil {
+			return retargeted, fmt.Errorf("reading endpoints of ServiceMonitor %s: %w", name, err)
+		}
+		if !found {
+			continue
+		}
+
+		changed := false
+		for j := range endpoints {
+			endpoint, ok := endpoints[j].(map[string]interface{})
+			if !ok {
+				continue
+			}
+			current, found, err := unstructured.NestedString(endpoint, "tlsConfig", "serverName")
+			if err != nil {
+				return retargeted, fmt.Errorf("reading serverName of ServiceMonitor %s: %w", name, err)
+			}
+			if !found {
+				continue
+			}
+			wanted, ok := retargetServiceDNSName(current, applicationsNS)
+			if !ok || wanted == current {
+				continue
+			}
+			if err := unstructured.SetNestedField(endpoint, wanted, "tlsConfig", "serverName"); err != nil {
+				return retargeted, fmt.Errorf("setting serverName of ServiceMonitor %s: %w", name, err)
+			}
+			changed = true
+			retargeted++
+		}
+
+		if !changed {
+			continue
+		}
+		if err := unstructured.SetNestedSlice(resources[i].Object, endpoints, "spec", "endpoints"); err != nil {
+			return retargeted, fmt.Errorf("setting endpoints of ServiceMonitor %s: %w", name, err)
+		}
+	}
+
+	return retargeted, nil
+}
+
+// retargetServiceDNSName replaces the namespace segment of a cluster-local
+// Service DNS name, i.e. <service>.<namespace>.svc with an optional
+// .cluster.local suffix. It reports false for anything that is not one, leaving
+// a serverName that names something other than a Service untouched.
+func retargetServiceDNSName(name, namespace string) (string, bool) {
+	parts := strings.Split(name, ".")
+	if len(parts) < 3 || parts[0] == "" || parts[2] != "svc" {
+		return name, false
+	}
+	parts[1] = namespace
+
+	return strings.Join(parts, "."), true
+}
