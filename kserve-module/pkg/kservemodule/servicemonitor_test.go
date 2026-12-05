@@ -108,6 +108,38 @@ func TestRetargetServiceMonitorServerNames_LeavesUnrelatedValuesAlone(t *testing
 	g.Expect(serverNames(t, resources[1])).To(ConsistOf("metrics.odh-model-controller-system.svc"))
 }
 
+func TestRetargetServiceDNSName_OnlyClusterLocalServiceNames(t *testing.T) {
+	g := NewWithT(t)
+	rewritten := map[string]string{
+		"metrics.odh-model-controller-system.svc":               "metrics.redhat-ods-applications.svc",
+		"metrics.odh-model-controller-system.svc.cluster.local": "metrics.redhat-ods-applications.svc.cluster.local",
+	}
+	for in, want := range rewritten {
+		got, ok := retargetServiceDNSName(in, "redhat-ods-applications")
+		g.Expect(ok).To(BeTrue(), "expected %q to be a Service DNS name", in)
+		g.Expect(got).To(Equal(want))
+	}
+
+	// A name is only retargeted when it is exactly <service>.<namespace>.svc,
+	// optionally suffixed with .cluster.local. Everything else is somebody
+	// else's hostname, even when an svc label sits in the third position.
+	for _, in := range []string{
+		"metrics.team.svc.example.com",
+		"metrics.ns.svc.cluster",
+		"metrics.ns.svc.cluster.local.example.com",
+		"metrics..svc",
+		".ns.svc",
+		"metrics.ns.service",
+		"prometheus.example.com",
+		"metrics",
+		"",
+	} {
+		got, ok := retargetServiceDNSName(in, "redhat-ods-applications")
+		g.Expect(ok).To(BeFalse(), "expected %q to be left alone", in)
+		g.Expect(got).To(Equal(in))
+	}
+}
+
 func TestRetargetServiceMonitorServerNames_NoEndpointsOrNoNamespace(t *testing.T) {
 	g := NewWithT(t)
 	bare := unstructured.Unstructured{Object: map[string]interface{}{

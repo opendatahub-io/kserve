@@ -80,12 +80,25 @@ func retargetServiceMonitorServerNames(resources []unstructured.Unstructured, ap
 }
 
 // retargetServiceDNSName replaces the namespace segment of a cluster-local
-// Service DNS name, i.e. <service>.<namespace>.svc with an optional
-// .cluster.local suffix. It reports false for anything that is not one, leaving
-// a serverName that names something other than a Service untouched.
+// Service DNS name, i.e. exactly <service>.<namespace>.svc or
+// <service>.<namespace>.svc.cluster.local. It reports false for anything else,
+// leaving a serverName that names something other than a Service untouched --
+// including a name that merely happens to carry an svc label, such as
+// metrics.team.svc.example.com.
 func retargetServiceDNSName(name, namespace string) (string, bool) {
 	parts := strings.Split(name, ".")
-	if len(parts) < 3 || parts[0] == "" || parts[2] != "svc" {
+
+	switch len(parts) {
+	case 3:
+	case 5:
+		if parts[3] != "cluster" || parts[4] != "local" {
+			return name, false
+		}
+	default:
+		return name, false
+	}
+
+	if parts[0] == "" || parts[1] == "" || parts[2] != "svc" {
 		return name, false
 	}
 	parts[1] = namespace
