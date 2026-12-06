@@ -126,7 +126,26 @@ func updateInferenceCM(cm *corev1.ConfigMap, kserve *platformv1alpha1.Kserve) er
 	modelCacheEnabled := kserve.Spec.ModelCache != nil && kserve.Spec.ModelCache.ManagementState == "Managed"
 	if err := updateCMJSONKey(cm, localModelConfigKeyName, func(data map[string]any) {
 		data["enabled"] = modelCacheEnabled
-		data["jobNamespace"] = cm.Namespace
+		data["jobNamespace"] = modelCacheNamespace
+	}); err != nil {
+		return err
+	}
+	// KernelCache is installed in the model-serving-cache namespace. Rewrite the
+	// built-in reference there while preserving an administrator-provided
+	// reference to another Secret or ConfigMap.
+	if err := updateCMJSONKey(cm, "kernelcache", func(data map[string]any) {
+		security, ok := data["artifactSecurity"].(map[string]any)
+		if !ok {
+			return
+		}
+		cert, ok := security["cert"].(map[string]any)
+		if !ok {
+			return
+		}
+		trustBundle, _ := cert["trustBundle"].(string)
+		if trustBundle == "" || trustBundle == "kserve/kernelcache-root-ca" {
+			cert["trustBundle"] = modelCacheNamespace + "/kernelcache-root-ca"
+		}
 	}); err != nil {
 		return err
 	}
@@ -172,7 +191,9 @@ func updateInferenceCM(cm *corev1.ConfigMap, kserve *platformv1alpha1.Kserve) er
 
 func updateLLMISVCConfigMapKey(cm *corev1.ConfigMap, kserve *platformv1alpha1.Kserve) error {
 	monitoringNS := os.Getenv("MONITORING_NAMESPACE")
-	if kserve.Spec.EnableLLMMonitoringIngressNetworkPolicy == nil && monitoringNS == "" {
+	if kserve.Spec.EnableLLMInferenceServiceStrictNetworkPolicy == nil &&
+		kserve.Spec.EnableLLMInferenceServiceDisaggregatedSet == nil &&
+		monitoringNS == "" {
 		return nil
 	}
 
@@ -184,14 +205,19 @@ func updateLLMISVCConfigMapKey(cm *corev1.ConfigMap, kserve *platformv1alpha1.Ks
 	}
 
 	return updateCMJSONKey(cm, llmisvcConfigKeyName, func(data map[string]any) {
-		if kserve.Spec.EnableLLMMonitoringIngressNetworkPolicy != nil {
+		setFeatureGate := func(name string, value *bool) {
+			if value == nil {
+				return
+			}
 			featureGates, _ := data["featureGates"].(map[string]any)
 			if featureGates == nil {
 				featureGates = map[string]any{}
 				data["featureGates"] = featureGates
 			}
-			featureGates["monitoringIngressNetworkPolicy"] = *kserve.Spec.EnableLLMMonitoringIngressNetworkPolicy
+			featureGates[name] = *value
 		}
+		setFeatureGate("strictNetworkPolicy", kserve.Spec.EnableLLMInferenceServiceStrictNetworkPolicy)
+		setFeatureGate("disaggregatedSet", kserve.Spec.EnableLLMInferenceServiceDisaggregatedSet)
 		if monitoringNS != "" {
 			data["monitoringNamespace"] = monitoringNS
 		}

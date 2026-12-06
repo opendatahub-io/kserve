@@ -56,15 +56,18 @@ func SetupTestEnv(ctx context.Context) *TestEnv {
 	cli, err := client.New(cfg, client.Options{Scheme: scheme})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+	opts := ctrl.Options{
 		Scheme:         scheme,
 		Metrics:        metricsserver.Options{BindAddress: "0"},
 		LeaderElection: false,
-	})
+	}
+	kservemodule.ConfigureCache(&opts)
+	mgr, err := ctrl.NewManager(cfg, opts)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 	CreateCRD(ctx, cli, "operators.coreos.com", "v1alpha1", "Subscription", apiextensionsv1.NamespaceScoped)
 	CreateCRD(ctx, cli, "olm.operatorframework.io", "v1", "ClusterExtension", apiextensionsv1.ClusterScoped)
+	CreateCRD(ctx, cli, "serving.kserve.io", "v1alpha1", "ClusterServingRuntime", apiextensionsv1.ClusterScoped)
 
 	workDir := ginkgo.GinkgoT().TempDir()
 	WriteMinimalManifests(workDir)
@@ -114,6 +117,13 @@ data:
   ingress: "{}"
   service: "{}"
   oauthProxy: '{"image":"registry.example.com/oauth-proxy:latest","memoryRequest":"64Mi","memoryLimit":"128Mi","cpuRequest":"100m","cpuLimit":"200m"}'
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kserve-webhook-server-secret
+data:
+  value: ZXhwZWN0ZWQ=
 `
 	modelCtrlManifest := `apiVersion: v1
 kind: ConfigMap
@@ -122,6 +132,14 @@ metadata:
   namespace: opendatahub
 data:
   enabled: "true"
+---
+apiVersion: serving.kserve.io/v1alpha1
+kind: ClusterServingRuntime
+metadata:
+  name: csr-kserve-vllm-cuda
+spec:
+  supportedModelFormats:
+  - name: vllm
 `
 	// WVA carries a CRD next to the Deployment so the CRD-preservation test
 	// can check defaultCleanup skips it when WVA is Removed.

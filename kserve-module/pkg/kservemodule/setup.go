@@ -39,6 +39,7 @@ var dependencyCRDSuffixes = []string{
 }
 
 var dependencyCRDNames = map[string]bool{
+	"authorinos.operator.authorino.kuadrant.io":  true,
 	"clusterextensions.olm.operatorframework.io": true,
 	"leaderworkersets.operator.openshift.io":     true,
 	"subscriptions.operators.coreos.com":         true,
@@ -121,6 +122,17 @@ func (r *KserveModuleReconciler) buildDynamicWatches() []*dynamicWatch {
 			},
 		},
 		{
+			// CSRs are deliberately out of the ownerRef chain (see
+			// unownedGroupKinds), so nothing recreates them when deleted.
+			// Watching them turns that into a normal reconcile.
+			groupKind:     clusterServingRuntimeGK,
+			gvk:           schema.GroupVersionKind{Group: clusterServingRuntimeGK.Group, Version: "v1alpha1", Kind: clusterServingRuntimeGK.Kind},
+			selfInstalled: true,
+			filterFn: func(u *unstructured.Unstructured) bool {
+				return strings.HasPrefix(u.GetName(), "csr-kserve-") || strings.Contains(u.GetName(), "-csr-kserve-")
+			},
+		},
+		{
 			// Monitoring is optional, so its watch never blocks startup when the CRD is absent.
 			groupKind:  schema.GroupKind{Group: monitoringAPIGroup, Kind: monitoringKind},
 			gvk:        monitoringGVK,
@@ -136,16 +148,28 @@ func (r *KserveModuleReconciler) buildDynamicWatches() []*dynamicWatch {
 			groupKind: telemetryPolicyGVK.GroupKind(),
 			gvk:       telemetryPolicyGVK,
 			crdName:   telemetryPolicyGVKName,
+			// Status-only changes matter: Ready must follow Accepted and Enforced.
 			predicates: []predicate.Predicate{predicate.Or(
 				predicate.GenerationChangedPredicate{},
 				predicate.LabelChangedPredicate{},
 				predicate.AnnotationChangedPredicate{},
+				predicate.ResourceVersionChangedPredicate{},
 			)},
 			filterFn: func(u *unstructured.Unstructured) bool {
 				return u.GetName() == telemetryPolicyName ||
 					u.GetLabels()[telemetryPolicyComponentLabel] == telemetryPolicyComponentValue
 			},
 		},
+	}
+}
+
+// ConfigureCache keeps ConfigMap and Secret payload reads live.
+// Pair this policy with metadata-only watch registrations.
+func ConfigureCache(opts *ctrl.Options) {
+	// Typed reads must not create a second, full-object informer alongside the
+	// metadata informer. This also covers the startup upgrade runnable's client.
+	opts.Client.Cache = &client.CacheOptions{
+		DisableFor: []client.Object{&corev1.ConfigMap{}, &corev1.Secret{}},
 	}
 }
 
@@ -170,8 +194,8 @@ func (r *KserveModuleReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1alpha1.Kserve{}).
-		Owns(&corev1.ConfigMap{}).
-		Owns(&corev1.Secret{}).
+		Owns(&corev1.ConfigMap{}, builder.OnlyMetadata).
+		Owns(&corev1.Secret{}, builder.OnlyMetadata).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&corev1.PersistentVolume{}).
@@ -190,7 +214,7 @@ func (r *KserveModuleReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(mapToKserve),
 			builder.WithPredicates(r.crdWatchPredicate()),
 		).
-		Watches(&corev1.ConfigMap{},
+		WatchesMetadata(&corev1.ConfigMap{},
 			handler.EnqueueRequestsFromMapFunc(mapToKserve),
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 				return o.GetName() == platformVersionConfigMap &&
@@ -443,12 +467,13 @@ func (r *KserveModuleReconciler) dynamicWatchCRDNames() map[string]bool {
 }
 
 func (r *KserveModuleReconciler) dynamicWatchCRDExists(ctx context.Context, reader client.Reader, dw *dynamicWatch) error {
-	if dw.crdName == "" {
-		return cluster.CustomResourceDefinitionExists(ctx, reader, dw.groupKind)
+	name := dw.crdName
+	if name == "" {
+		name = crdResourceName(dw.groupKind)
 	}
 
 	crd := &apiextensionsv1.CustomResourceDefinition{}
-	if err := reader.Get(ctx, client.ObjectKey{Name: dw.crdName}, crd); err != nil {
+	if err := reader.Get(ctx, client.ObjectKey{Name: name}, crd); err != nil {
 		return err
 	}
 	for _, condition := range crd.Status.Conditions {
@@ -456,7 +481,7 @@ func (r *KserveModuleReconciler) dynamicWatchCRDExists(ctx context.Context, read
 			return nil
 		}
 	}
-	return fmt.Errorf("CRD %s is not established", dw.crdName)
+	return fmt.Errorf("CRD %s is not established", name)
 }
 
 func crdResourceName(gk schema.GroupKind) string {
