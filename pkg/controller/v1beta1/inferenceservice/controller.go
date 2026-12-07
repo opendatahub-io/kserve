@@ -592,8 +592,8 @@ func (r *InferenceServiceReconciler) podInitContainersFunc(ctx context.Context, 
 	return nil
 }
 
-// podInitContainersPredicate returns a predicate that filters pod updates to only
-// include those where InitContainerStatuses have changed for pods with the InferenceService label.
+// podInitContainersPredicate filters labelled pod updates to init container
+// status changes and platform-specific blocked state changes.
 func podInitContainersPredicate() predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
@@ -608,7 +608,8 @@ func podInitContainersPredicate() predicate.Funcs {
 			}
 			// Only watch pod status changes, not spec changes
 			oldPod := e.ObjectOld.(*corev1.Pod)
-			return !equality.Semantic.DeepEqual(oldPod.Status.InitContainerStatuses, newPod.Status.InitContainerStatuses)
+			return !equality.Semantic.DeepEqual(oldPod.Status.InitContainerStatuses, newPod.Status.InitContainerStatuses) ||
+				podBlockedStateChanged(oldPod, newPod)
 		},
 		CreateFunc:  func(e event.CreateEvent) bool { return false },
 		DeleteFunc:  func(e event.DeleteEvent) bool { return false },

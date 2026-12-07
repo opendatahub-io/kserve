@@ -854,6 +854,9 @@ func (p *Predictor) reconcileRawDeployment(ctx context.Context, isvc *v1beta1.In
 
 	if !utils.GetForceStopRuntime(isvc) {
 		isvc.Status.PropagateRawStatus(v1beta1.PredictorComponent, deploymentList, r.URL)
+		if err := p.propagateBlockedPodStatus(ctx, isvc, deploymentList); err != nil {
+			return nil, errors.Wrapf(err, "fails to propagate blocked predictor pod status")
+		}
 	}
 
 	return r, nil
