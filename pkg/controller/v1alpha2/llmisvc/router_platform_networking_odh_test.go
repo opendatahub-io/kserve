@@ -24,6 +24,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"knative.dev/pkg/network"
+	igwapi "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 )
@@ -67,7 +68,8 @@ func TestSchedulerDestinationRuleAppliesOutlierDetection(t *testing.T) {
 	if got := outlierDetection.GetBaseEjectionTime().AsDuration(); got != 10*time.Second {
 		t.Errorf("baseEjectionTime = %v, want 10s", got)
 	}
-	// Inline pool defaults to FailOpen, so maxEjectionPercent should be 100.
+	// No pool is configured on this fixture, so schedulerFailOpen falls back to
+	// FailOpen (matching the preset); maxEjectionPercent should be 100.
 	if got := outlierDetection.GetMaxEjectionPercent(); got != 100 {
 		t.Errorf("maxEjectionPercent = %d, want 100 (FailOpen pool)", got)
 	}
@@ -128,5 +130,57 @@ func TestSchedulerDestinationRuleOutlierDetectionDriftIsReconciled(t *testing.T)
 
 	if semanticDestinationRuleIsEqual(expected, current) {
 		t.Fatal("scheduler DestinationRule without outlier detection compared equal to the expected one; reconcile would not restore the policy")
+	}
+}
+
+func schedulerLLMISVCWithInlinePool(mode igwapi.EndpointPickerFailureMode) *v1alpha2.LLMInferenceService {
+	llmSvc := newTestSchedulerLLMInferenceService()
+	llmSvc.Spec.Router.Scheduler.Pool = &v1alpha2.InferencePoolSpec{
+		Spec: &igwapi.InferencePoolSpec{
+			EndpointPickerRef: &igwapi.EndpointPickerRef{FailureMode: mode},
+		},
+	}
+	return llmSvc
+}
+
+func referencedPoolWithFailureMode(mode igwapi.EndpointPickerFailureMode) *igwapi.InferencePool {
+	return &igwapi.InferencePool{
+		Spec: igwapi.InferencePoolSpec{
+			EndpointPickerRef: &igwapi.EndpointPickerRef{FailureMode: mode},
+		},
+	}
+}
+
+func TestSchedulerFailOpen(t *testing.T) {
+	cases := []struct {
+		name            string
+		llmSvc          *v1alpha2.LLMInferenceService
+		pool            *igwapi.InferencePool
+		want            bool
+		wantMaxEjection int32
+	}{
+		{"no pool defaults to FailOpen", newTestSchedulerLLMInferenceService(), nil, true, 100},
+		{"inline FailOpen", schedulerLLMISVCWithInlinePool(igwapi.EndpointPickerFailOpen), nil, true, 100},
+		{"inline FailClose", schedulerLLMISVCWithInlinePool(igwapi.EndpointPickerFailClose), nil, false, 50},
+		{"referenced FailOpen", newTestSchedulerLLMInferenceService(), referencedPoolWithFailureMode(igwapi.EndpointPickerFailOpen), true, 0},
+		{"referenced FailClose", newTestSchedulerLLMInferenceService(), referencedPoolWithFailureMode(igwapi.EndpointPickerFailClose), false, 0},
+		{"referenced pool without endpointPickerRef defaults FailClose", newTestSchedulerLLMInferenceService(), &igwapi.InferencePool{}, false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := schedulerFailOpen(tc.llmSvc, tc.pool); got != tc.want {
+				t.Errorf("schedulerFailOpen = %v, want %v", got, tc.want)
+			}
+			// For inline/no-pool services the emitted DR must reflect the same cap.
+			if tc.pool == nil {
+				dr, err := (&LLMISVCReconciler{}).expectedIstioDestinationRuleForScheduler(t.Context(), tc.llmSvc, false)
+				if err != nil {
+					t.Fatalf("expectedIstioDestinationRuleForScheduler() error = %v", err)
+				}
+				if got := dr.Spec.GetTrafficPolicy().GetOutlierDetection().GetMaxEjectionPercent(); got != tc.wantMaxEjection {
+					t.Errorf("maxEjectionPercent = %d, want %d", got, tc.wantMaxEjection)
+				}
+			}
+		})
 	}
 }

@@ -99,7 +99,8 @@ func (r *LLMISVCReconciler) hasIstioGateway(ctx context.Context, routes []*gwapi
 
 // reconcileRouterPlatformNetworking configures Istio DestinationRules so the gateway can communicate with the
 // scheduler and workload pods over TLS using self-signed certificates without injected sidecars.
-// When enableLLMInferenceServiceTLS is false, existing DestinationRules are deleted since TLS origination is not needed.
+// When enableLLMInferenceServiceTLS is false, the workload and shadow DestinationRules are deleted since
+// TLS origination is not needed; the scheduler DestinationRule is kept for its outlier detection.
 func (r *LLMISVCReconciler) reconcileRouterPlatformNetworking(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) error {
 	log.FromContext(ctx).Info("Reconciling Istio Destination Rules")
 
@@ -139,10 +140,9 @@ func (r *LLMISVCReconciler) reconcileRouterPlatformNetworking(ctx context.Contex
 
 func (r *LLMISVCReconciler) reconcileIstioDestinationRules(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, isIstio bool, enableTLS bool) error {
 	shouldDelete := !isIstio || !enableTLS || utils.GetForceStopRuntime(llmSvc)
-	// The scheduler DestinationRule carries outlier detection and connection pool
-	// settings for the ext_proc cluster, which have nothing to do with TLS
-	// origination. Keep it whenever the gateway is Istio, and omit the TLS
-	// settings when TLS is disabled.
+	// The scheduler DestinationRule carries outlier detection for the ext_proc
+	// cluster, which has nothing to do with TLS origination. Keep it whenever the
+	// gateway is Istio, and omit the TLS settings when TLS is disabled.
 	shouldDeleteScheduler := !isIstio || utils.GetForceStopRuntime(llmSvc)
 	if err := r.reconcileIstioDestinationRuleForScheduler(ctx, llmSvc, shouldDeleteScheduler, enableTLS); err != nil {
 		return fmt.Errorf("failed to reconcile Istio destination rule for scheduler: %w", err)
@@ -231,7 +231,7 @@ func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context
 			if err != nil {
 				return nil, err
 			}
-			if pool != nil && pool.Spec.EndpointPickerRef.Name != "" {
+			if pool != nil && pool.Spec.EndpointPickerRef != nil && pool.Spec.EndpointPickerRef.Name != "" {
 				name = string(pool.Spec.EndpointPickerRef.Name)
 			}
 		}
@@ -259,6 +259,10 @@ func schedulerFailOpen(llmSvc *v1alpha2.LLMInferenceService, pool *igwapi.Infere
 		return true
 	}
 	if pool != nil {
+		// A referenced pool may omit endpointPickerRef; the CRD then defaults to FailClose.
+		if pool.Spec.EndpointPickerRef == nil {
+			return false
+		}
 		return pool.Spec.EndpointPickerRef.FailureMode == igwapi.EndpointPickerFailOpen
 	}
 	if llmSvc.Spec.Router.Scheduler.Pool != nil &&

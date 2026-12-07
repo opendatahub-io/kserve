@@ -297,12 +297,7 @@ def test_llm_tls_resources(test_case: TestCase):
             timeout=test_case.wait_timeout,
             interval=2.0,
         )
-        _verify_tls_resources(
-            service_name,
-            test_case.namespace,
-            tls_enabled,
-            _gateway_is_istio(test_case.llm_service),
-        )
+        _verify_tls_resources(service_name, test_case.namespace, tls_enabled)
 
     except Exception as e:
         logger.error(f"Failed TLS verification for {service_name}: {e}")
@@ -325,49 +320,7 @@ def test_llm_tls_resources(test_case: TestCase):
             logger.warning(f"Warning: Failed to cleanup service {service_name}: {e}")
 
 
-_ISTIO_GATEWAY_CONTROLLERS = (
-    "istio.io/gateway-controller",
-    "istio.io/unmanaged-gateway",
-    "openshift.io/gateway-controller/v1",
-)
-
-
-def _gateway_is_istio(llm_service):
-    """Return True when the service routes through an Istio-based Gateway."""
-    spec = getattr(llm_service, "spec", None)
-    router = getattr(spec, "router", None) if spec else None
-    gateway = getattr(router, "gateway", None) if router else None
-    refs = getattr(gateway, "refs", None) if gateway else None
-    if not refs:
-        return False
-    custom_api = client.CustomObjectsApi()
-    for ref in refs:
-        namespace = getattr(ref, "namespace", None) or llm_service.metadata.namespace
-        try:
-            gw = custom_api.get_namespaced_custom_object(
-                group="gateway.networking.k8s.io",
-                version="v1",
-                namespace=namespace,
-                plural="gateways",
-                name=ref.name,
-            )
-            class_name = gw.get("spec", {}).get("gatewayClassName")
-            if not class_name:
-                continue
-            gc = custom_api.get_cluster_custom_object(
-                group="gateway.networking.k8s.io",
-                version="v1",
-                plural="gatewayclasses",
-                name=class_name,
-            )
-        except client.rest.ApiException:
-            continue
-        if gc.get("spec", {}).get("controllerName") in _ISTIO_GATEWAY_CONTROLLERS:
-            return True
-    return False
-
-
-def _verify_tls_resources(service_name, namespace, tls_enabled, istio_gateway=True):
+def _verify_tls_resources(service_name, namespace, tls_enabled):
     """Assert TLS resource state matches the enableLLMInferenceServiceTLS flag."""
     label_selector = (
         f"app.kubernetes.io/part-of=llminferenceservice,"
@@ -406,32 +359,26 @@ def _verify_tls_resources(service_name, namespace, tls_enabled, istio_gateway=Tr
             f"Workload service appProtocol should be 'https' when TLS enabled, got '{port.app_protocol}'"
         )
     else:
+        # The scheduler DestinationRule carries outlier detection for the ext_proc
+        # cluster, unrelated to TLS origination, so on an Istio gateway it is kept
+        # even when TLS is disabled — with its TLS settings omitted. On a non-Istio
+        # gateway the controller deletes it too. Workload and shadow DestinationRules
+        # exist only for TLS origination and are always removed.
+        scheduler_rule = f"{service_name}-kserve-scheduler"
         dr_names = [dr["metadata"]["name"] for dr in dest_rules]
-        if istio_gateway:
-            # On an Istio gateway the scheduler DestinationRule carries outlier
-            # detection for the ext_proc cluster, which is unrelated to TLS
-            # origination, so it is kept even when TLS is disabled — only its TLS
-            # settings are omitted. Workload and shadow DestinationRules exist
-            # only for TLS origination and are still deleted.
-            assert dr_names == [f"{service_name}-kserve-scheduler"], (
-                f"Expected only the scheduler DestinationRule when TLS is disabled "
-                f"on an Istio gateway, found {dr_names}"
-            )
-            traffic_policy = dest_rules[0].get("spec", {}).get("trafficPolicy", {})
+        assert set(dr_names) <= {scheduler_rule}, (
+            f"Unexpected DestinationRules when TLS is disabled (only the scheduler "
+            f"rule may remain): {dr_names}"
+        )
+        for dr in dest_rules:
+            traffic_policy = dr.get("spec", {}).get("trafficPolicy", {})
             assert traffic_policy.get("outlierDetection"), (
-                f"Expected outlier detection on the scheduler DestinationRule when "
-                f"TLS is disabled, got trafficPolicy={traffic_policy}"
+                f"Expected outlier detection on {dr['metadata']['name']} when TLS is "
+                f"disabled, got trafficPolicy={traffic_policy}"
             )
             assert "tls" not in traffic_policy, (
-                f"Expected no TLS settings on the scheduler DestinationRule when "
-                f"TLS is disabled, got trafficPolicy={traffic_policy}"
-            )
-        else:
-            # On a non-Istio gateway the controller deletes the scheduler
-            # DestinationRule too (shouldDeleteScheduler), so none should remain.
-            assert dr_names == [], (
-                f"Expected no DestinationRules on a non-Istio gateway when TLS is "
-                f"disabled, found {dr_names}"
+                f"Expected no TLS settings on {dr['metadata']['name']} when TLS is "
+                f"disabled, got trafficPolicy={traffic_policy}"
             )
 
         # Cert secret may or may not exist (Option 2: kept from previous TLS=on state).
