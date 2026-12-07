@@ -262,6 +262,100 @@ func TestAttachHfModelArtifactCABundleWithS3Connection(t *testing.T) {
 	}
 }
 
+// A storage-initializer override that already mounts something at the bundle path
+// keeps that mount. Kubernetes rejects a pod spec with two mounts at one path.
+func TestAttachHfModelArtifactKeepsUserMountAtCABundlePath(t *testing.T) {
+	t.Parallel()
+
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "s3-connection", Namespace: "default"},
+		Data:       map[string][]byte{s3.AWSAccessKeyId: []byte("id"), s3.AWSSecretAccessKey: []byte("key")},
+	}
+	plainSA := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}}
+	s3SA := plainSA.DeepCopy()
+	s3SA.Secrets = []corev1.ObjectReference{{Name: secret.Name}}
+	s3CABundleDir := "/etc/ssl/s3-certs"
+
+	r := &LLMISVCReconciler{Client: selectorTestClient(t), Clientset: k8sfake.NewSimpleClientset(secret)}
+	llmSvc := &v1alpha2.LLMInferenceService{ObjectMeta: metav1.ObjectMeta{Name: "opt-125m", Namespace: "default"}}
+	storageConfig := kserveTypes.StorageInitializerConfig{Image: "kserve/storage-initializer:test", CpuRequest: "100m", CpuLimit: "1", MemoryRequest: "200Mi", MemoryLimit: "1Gi"}
+	credentialConfig := &credentials.CredentialConfig{S3: s3.S3Config{
+		S3AccessKeyIDName:     s3.AWSAccessKeyId,
+		S3SecretAccessKeyName: s3.AWSSecretAccessKey,
+		S3CABundleConfigMap:   constants.ODHKServeCustomCABundleConfigMapName,
+		S3CABundle:            s3CABundleDir + "/" + constants.DefaultCaBundleFileName,
+	}}
+
+	tests := []struct {
+		name             string
+		sa               *corev1.ServiceAccount
+		configuredBundle string
+		userMountPath    string
+		// want is the ConfigMap mounted as the CA bundle, or nil for none.
+		want []string
+	}{
+		{
+			name:             "configured bundle, user mount at its path",
+			sa:               plainSA,
+			configuredBundle: "my-ca-bundle",
+			userMountPath:    constants.DefaultCaBundleVolumeMountPath,
+			want:             nil,
+		},
+		{
+			// The S3 credentials move the bundle path to the directory of AWS_CA_BUNDLE.
+			name:          "s3 connection, user mount at its path",
+			sa:            s3SA,
+			userMountPath: s3CABundleDir,
+			want:          nil,
+		},
+		{
+			name:          "platform default, user mount at its path",
+			sa:            plainSA,
+			userMountPath: constants.DefaultCaBundleVolumeMountPath,
+			want:          nil,
+		},
+		{
+			name:             "configured bundle, user mount elsewhere",
+			sa:               plainSA,
+			configuredBundle: "my-ca-bundle",
+			userMountPath:    "/private-certs",
+			want:             []string{constants.DefaultGlobalCaBundleConfigMapName},
+		},
+		{
+			name:          "s3 connection, user mount elsewhere",
+			sa:            s3SA,
+			userMountPath: constants.DefaultCaBundleVolumeMountPath,
+			want:          []string{constants.ODHKServeCustomCABundleConfigMapName},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			config := storageConfig
+			config.CaBundleConfigMapName = tt.configuredBundle
+			userMount := corev1.VolumeMount{Name: "user-ca", MountPath: tt.userMountPath, ReadOnly: true}
+			podSpec := &corev1.PodSpec{
+				Containers:     []corev1.Container{{Name: "main"}},
+				InitContainers: []corev1.Container{{Name: constants.StorageInitializerContainerName, VolumeMounts: []corev1.VolumeMount{userMount}}},
+				Volumes:        []corev1.Volume{{Name: userMount.Name, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "user-ca"}}}}},
+			}
+			require.NoError(t, r.attachHfModelArtifact(t.Context(), tt.sa, llmSvc, "hf://facebook/opt-125m", corev1.PodSpec{}, podSpec, &config, credentialConfig, "main", constants.DefaultModelLocalMountPath))
+
+			initContainer := utils.GetInitContainerWithName(podSpec, constants.StorageInitializerContainerName)
+			require.NotNil(t, initContainer)
+			require.Contains(t, initContainer.VolumeMounts, userMount)
+			paths := map[string]int{}
+			for _, mount := range initContainer.VolumeMounts {
+				paths[mount.MountPath]++
+			}
+			for path, count := range paths {
+				require.Equalf(t, 1, count, "%d mounts at %s", count, path)
+			}
+			require.Equal(t, tt.want, caBundleConfigMaps(podSpec))
+		})
+	}
+}
+
 func TestAttachMultiStorageDownloadsDefaultCABundle(t *testing.T) {
 	t.Parallel()
 

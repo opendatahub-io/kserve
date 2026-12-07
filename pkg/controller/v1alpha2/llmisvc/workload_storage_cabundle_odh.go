@@ -49,6 +49,12 @@ func applyPlatformStorageCABundle(namespace string, current *corev1.Container, p
 	if storageConfig != nil {
 		// A configured bundle wins over the platform default.
 		if needCaBundleMount(storageConfig.CaBundleConfigMapName, initContainer) {
+			// A mount the user already has at the bundle path stays: a second one
+			// there would make the pod spec invalid.
+			bundlePath := extractCaBundleConfig(initContainer, storageConfig, namespace).volumeMountPath
+			if slices.ContainsFunc(initContainer.VolumeMounts, func(m corev1.VolumeMount) bool { return m.MountPath == bundlePath }) {
+				return
+			}
 			injectCaBundle(namespace, podSpec, initContainer, storageConfig)
 			// injectCaBundle requires the ConfigMap. These downloads ran without a
 			// bundle before, so a namespace without it still has to start the pod.
