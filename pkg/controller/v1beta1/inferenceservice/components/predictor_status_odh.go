@@ -100,12 +100,7 @@ func (p *Predictor) propagateBlockedPodStatus(ctx context.Context, isvc *v1beta1
 		if reason, message := v1beta1.PodBlockedReason(pod); reason != "" {
 			isvc.Status.Components = status.Components
 			isvc.Status.ObservedGeneration = status.ObservedGeneration
-			isvc.Status.SetCondition(v1beta1.PredictorReady, &apis.Condition{
-				Type:    v1beta1.PredictorReady,
-				Status:  corev1.ConditionFalse,
-				Reason:  reason,
-				Message: message,
-			})
+			isvc.Status.MarkBlockedPredictor(reason, message)
 			return nil
 		}
 	}

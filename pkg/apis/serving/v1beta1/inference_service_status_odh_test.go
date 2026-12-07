@@ -30,14 +30,11 @@ import (
 func TestMarkPredictorIngressNotCreatedPreservesPredictorFailure(t *testing.T) {
 	status := &InferenceServiceStatus{}
 	status.InitializeConditions()
-	status.SetCondition(PredictorReady, &apis.Condition{
-		Type: PredictorReady, Status: corev1.ConditionFalse,
-		Reason: "Unschedulable", Message: "1 Insufficient nvidia.com/gpu",
-	})
+	status.MarkBlockedPredictor("Unschedulable", "50% of nodes unavailable: %s")
 	status.MarkPredictorIngressNotCreated()
 	for _, conditionType := range []apis.ConditionType{PredictorReady, apis.ConditionReady} {
 		condition := status.GetCondition(conditionType)
-		if condition == nil || condition.Reason != "Unschedulable" || condition.Message != "1 Insufficient nvidia.com/gpu" {
+		if condition == nil || condition.Reason != "Unschedulable" || condition.Message != "50% of nodes unavailable: %s" {
 			t.Fatalf("%s = %+v; want predictor scheduling failure", conditionType, condition)
 		}
 	}
@@ -49,6 +46,18 @@ func TestMarkPredictorIngressNotCreatedPreservesPredictorFailure(t *testing.T) {
 	status.MarkPredictorIngressNotCreated()
 	if !reflect.DeepEqual(status, want) {
 		t.Fatalf("repeated ingress failure changed status: got %+v, want %+v", status, want)
+	}
+
+	conditionSet.Manage(status).SetCondition(apis.Condition{
+		Type:    apis.ConditionReady,
+		Status:  corev1.ConditionFalse,
+		Reason:  "IngressBlocked",
+		Message: "ingress unavailable",
+	})
+	status.MarkPredictorIngressNotCreated()
+	ready := status.GetCondition(apis.ConditionReady)
+	if ready == nil || ready.Reason != "Unschedulable" || ready.Message != "50% of nodes unavailable: %s" {
+		t.Fatalf("Ready = %+v; want restored predictor scheduling failure", ready)
 	}
 }
 

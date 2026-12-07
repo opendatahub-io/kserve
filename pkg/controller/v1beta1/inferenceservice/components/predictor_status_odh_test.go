@@ -74,7 +74,17 @@ func TestPropagateBlockedPodStatus(t *testing.T) {
 		wantPredictorTrue bool
 	}{
 		{"unschedulable pod", corev1.ConditionFalse, false, blockedPod(), "Unschedulable", "1 Insufficient nvidia.com/gpu", false},
+		{"unschedulable pod with percent", corev1.ConditionFalse, false, func() *corev1.Pod {
+			pod := blockedPod()
+			pod.Status.Conditions[0].Message = "50% of nodes unavailable: %s"
+			return pod
+		}(), "Unschedulable", "50% of nodes unavailable: %s", false},
 		{"waiting container", corev1.ConditionFalse, false, waitingPod, "ImagePullBackOff", "image missing", false},
+		{"waiting container with percent", corev1.ConditionFalse, false, func() *corev1.Pod {
+			pod := waitingPod.DeepCopy()
+			pod.Status.ContainerStatuses[0].State.Waiting.Message = "image pull 50% complete: %s"
+			return pod
+		}(), "ImagePullBackOff", "image pull 50% complete: %s", false},
 		{"no blocked pod", corev1.ConditionFalse, false, &corev1.Pod{ObjectMeta: blockedPod().ObjectMeta}, genericReason, genericMessage, false},
 		{"available deployment", corev1.ConditionTrue, false, blockedPod(), "MinimumReplicasAvailable", "Deployment has minimum availability.", true},
 		{"available with replica failure", corev1.ConditionTrue, true, blockedPod(), "FailedCreate", "Failed to create pod", false},
@@ -126,7 +136,8 @@ func TestPropagateBlockedPodStatus(t *testing.T) {
 				t.Fatalf("PredictorReady = %+v; want reason=%q message=%q ready=%v", condition, tc.wantReason, tc.wantMessage, tc.wantPredictorTrue)
 			}
 			ready := isvc.Status.GetCondition(apis.ConditionReady)
-			if tc.name == "unschedulable pod" && (ready == nil || ready.Reason != "Unschedulable" || ready.Message != "1 Insufficient nvidia.com/gpu") {
+			if (tc.wantReason == "Unschedulable" || tc.wantReason == "ImagePullBackOff") &&
+				(ready == nil || ready.Reason != tc.wantReason || ready.Message != tc.wantMessage) {
 				t.Fatalf("Ready = %+v; want propagated pod reason and message", ready)
 			}
 			if tc.name == "unschedulable pod" {

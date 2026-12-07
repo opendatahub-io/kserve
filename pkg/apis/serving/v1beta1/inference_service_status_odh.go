@@ -23,6 +23,12 @@ import (
 	"knative.dev/pkg/apis"
 )
 
+// MarkBlockedPredictor preserves the pod message verbatim. Knative's condition
+// methods interpret their message argument as a format string.
+func (ss *InferenceServiceStatus) MarkBlockedPredictor(reason, message string) {
+	conditionSet.Manage(ss).MarkFalse(PredictorReady, reason, "%s", message)
+}
+
 // MarkPredictorIngressNotCreated records the ingress failure while keeping the
 // predictor diagnostic on Ready. The predictor failure is the root cause here.
 func (ss *InferenceServiceStatus) MarkPredictorIngressNotCreated() {
@@ -44,7 +50,7 @@ func (ss *InferenceServiceStatus) MarkPredictorIngressNotCreated() {
 	predictor := ss.GetCondition(PredictorReady)
 	ready := ss.GetCondition(apis.ConditionReady)
 	if ready == nil || ready.Status != predictor.Status || ready.Reason != predictor.Reason || ready.Message != predictor.Message {
-		ss.SetCondition(PredictorReady, predictor)
+		ss.MarkBlockedPredictor(predictor.Reason, predictor.Message)
 	}
 }
 
