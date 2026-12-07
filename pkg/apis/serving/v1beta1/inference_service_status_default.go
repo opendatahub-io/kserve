@@ -23,6 +23,10 @@ import (
 	"knative.dev/pkg/apis"
 )
 
+func (ss *InferenceServiceStatus) SetIngressConditionPreservingPredictor(conditionType apis.ConditionType, condition *apis.Condition) {
+	ss.SetCondition(conditionType, condition)
+}
+
 func (ss *InferenceServiceStatus) MarkPredictorIngressNotCreated() {
 	ss.SetCondition(IngressReady, &apis.Condition{
 		Type:   IngressReady,

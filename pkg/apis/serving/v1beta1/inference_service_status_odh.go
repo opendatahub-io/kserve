@@ -29,29 +29,35 @@ func (ss *InferenceServiceStatus) MarkBlockedPredictor(reason, message string) {
 	conditionSet.Manage(ss).MarkFalse(PredictorReady, reason, "%s", message)
 }
 
-// MarkPredictorIngressNotCreated records the ingress failure while keeping the
-// predictor diagnostic on Ready. The predictor failure is the root cause here.
-func (ss *InferenceServiceStatus) MarkPredictorIngressNotCreated() {
-	ingressCondition := &apis.Condition{
-		Type:   IngressReady,
-		Status: corev1.ConditionFalse,
-		Reason: "Predictor ingress not created",
-	}
-	if !ss.IsConditionFalse(PredictorReady) {
-		ss.SetCondition(IngressReady, ingressCondition)
+// SetIngressConditionPreservingPredictor keeps a blocked predictor's diagnostic
+// on Ready while recording a dependent ingress failure.
+func (ss *InferenceServiceStatus) SetIngressConditionPreservingPredictor(conditionType apis.ConditionType, condition *apis.Condition) {
+	if condition == nil || conditionType != IngressReady || condition.Status != corev1.ConditionFalse || !ss.IsConditionFalse(PredictorReady) {
+		ss.SetCondition(conditionType, condition)
 		return
 	}
 
-	// MarkFalse(IngressReady) would replace Ready with the secondary ingress
-	// failure, and setting PredictorReady again would change Ready's transition
-	// time on every reconcile. Record the dependent condition directly instead.
+	// MarkFalse would replace Ready with the secondary ingress failure. Record
+	// that failure directly, then restore Ready only if another path changed it.
+	ingressCondition := *condition
+	ingressCondition.Type = IngressReady
 	ingressCondition.Severity = apis.ConditionSeverityError
-	conditionSet.Manage(ss).SetCondition(*ingressCondition)
+	conditionSet.Manage(ss).SetCondition(ingressCondition)
 	predictor := ss.GetCondition(PredictorReady)
 	ready := ss.GetCondition(apis.ConditionReady)
 	if ready == nil || ready.Status != predictor.Status || ready.Reason != predictor.Reason || ready.Message != predictor.Message {
 		ss.MarkBlockedPredictor(predictor.Reason, predictor.Message)
 	}
+}
+
+// MarkPredictorIngressNotCreated records the ingress failure while keeping the
+// predictor diagnostic on Ready. The predictor failure is the root cause here.
+func (ss *InferenceServiceStatus) MarkPredictorIngressNotCreated() {
+	ss.SetIngressConditionPreservingPredictor(IngressReady, &apis.Condition{
+		Type:   IngressReady,
+		Status: corev1.ConditionFalse,
+		Reason: "Predictor ingress not created",
+	})
 }
 
 // PodBlockedReason returns an actionable scheduling or container waiting reason.
