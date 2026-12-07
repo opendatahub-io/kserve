@@ -193,8 +193,13 @@ func (r *LLMISVCReconciler) reconcileIstioDestinationRuleForScheduler(ctx contex
 }
 
 func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, enableTLS bool) (*istioapi.DestinationRule, error) {
-	failOpen := true
-	var eppPort uint32 = uint32(defaultSchedulerGRPCPort)
+	// Eject a terminated EPP endpoint across every port. The gateway only sends
+	// ext_proc traffic to the EPP Service, so applying the policy at the top
+	// level (rather than scoping it to a port) is sufficient and keeps the
+	// TLS origination on all ports that we already ship.
+	trafficPolicy := &istionetworking.TrafficPolicy{
+		OutlierDetection: newSchedulerOutlierDetection(true),
+	}
 
 	dr := &istioapi.DestinationRule{
 		ObjectMeta: metav1.ObjectMeta{
@@ -211,7 +216,7 @@ func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context
 			},
 		},
 		Spec: istionetworking.DestinationRule{
-			TrafficPolicy: &istionetworking.TrafficPolicy{},
+			TrafficPolicy: trafficPolicy,
 			ExportTo:      []string{"*"},
 		},
 	}
@@ -231,18 +236,12 @@ func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context
 			}
 		}
 
-		failOpen, eppPort = resolveSchedulerPoolConfig(llmSvc, pool)
 		hostname := network.GetServiceHostname(name, llmSvc.GetNamespace())
 		dr.Spec.Host = hostname
-
-		portPolicy := &istionetworking.TrafficPolicy_PortTrafficPolicy{
-			Port: &istionetworking.PortSelector{Number: eppPort},
-			OutlierDetection: newSchedulerOutlierDetection(failOpen),
-		}
+		dr.Spec.TrafficPolicy.OutlierDetection = newSchedulerOutlierDetection(schedulerFailOpen(llmSvc, pool))
 		if enableTLS {
-			portPolicy.Tls = newIstioTlsSettings(schedulerTlsRotationEnabled(llmSvc), hostname)
+			dr.Spec.TrafficPolicy.Tls = newIstioTlsSettings(schedulerTlsRotationEnabled(llmSvc), hostname)
 		}
-		dr.Spec.TrafficPolicy.PortLevelSettings = []*istionetworking.TrafficPolicy_PortTrafficPolicy{portPolicy}
 	}
 
 	log.FromContext(ctx).V(2).Info("Expected destination rule for scheduler", "destinationrule", dr)
@@ -250,39 +249,24 @@ func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context
 	return dr, nil
 }
 
-// resolveSchedulerPoolConfig returns the failure mode (as failOpen bool) and
-// the ext_proc service port for the scheduler's InferencePool. For inline
-// pools the values come from the merged spec; for referenced pools the values
-// come from the pool object (with FailClose as the CRD default). When no pool
-// information is available, the defaults match the kserve-config-llm-scheduler
-// preset: FailOpen and port 9002.
-func resolveSchedulerPoolConfig(llmSvc *v1alpha2.LLMInferenceService, pool *igwapi.InferencePool) (failOpen bool, port uint32) {
-	failOpen = true
-	port = uint32(defaultSchedulerGRPCPort)
-
+// schedulerFailOpen reports whether the scheduler's InferencePool fails open.
+// For inline pools the value comes from the merged spec; for referenced pools
+// it comes from the pool object, which defaults to FailClose in the CRD. When
+// no pool information is available it matches the kserve-config-llm-scheduler
+// preset (FailOpen).
+func schedulerFailOpen(llmSvc *v1alpha2.LLMInferenceService, pool *igwapi.InferencePool) bool {
 	if llmSvc.Spec.Router == nil || llmSvc.Spec.Router.Scheduler == nil {
-		return
+		return true
 	}
-
 	if pool != nil {
-		failOpen = pool.Spec.EndpointPickerRef.FailureMode == igwapi.EndpointPickerFailOpen
-		if pool.Spec.EndpointPickerRef.Port != nil && pool.Spec.EndpointPickerRef.Port.Number > 0 {
-			port = uint32(pool.Spec.EndpointPickerRef.Port.Number)
-		}
-		return
+		return pool.Spec.EndpointPickerRef.FailureMode == igwapi.EndpointPickerFailOpen
 	}
-
-	// Inline pool: read from the merged spec.
 	if llmSvc.Spec.Router.Scheduler.Pool != nil &&
 		llmSvc.Spec.Router.Scheduler.Pool.Spec != nil &&
 		llmSvc.Spec.Router.Scheduler.Pool.Spec.EndpointPickerRef != nil {
-		epr := llmSvc.Spec.Router.Scheduler.Pool.Spec.EndpointPickerRef
-		failOpen = epr.FailureMode == igwapi.EndpointPickerFailOpen
-		if epr.Port != nil && epr.Port.Number > 0 {
-			port = uint32(epr.Port.Number)
-		}
+		return llmSvc.Spec.Router.Scheduler.Pool.Spec.EndpointPickerRef.FailureMode == igwapi.EndpointPickerFailOpen
 	}
-	return
+	return true
 }
 
 func (r *LLMISVCReconciler) expectedIstioDestinationRuleForShadowService(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (*istioapi.DestinationRule, error) {

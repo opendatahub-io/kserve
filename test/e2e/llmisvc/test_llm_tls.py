@@ -297,7 +297,12 @@ def test_llm_tls_resources(test_case: TestCase):
             timeout=test_case.wait_timeout,
             interval=2.0,
         )
-        _verify_tls_resources(service_name, test_case.namespace, tls_enabled)
+        _verify_tls_resources(
+            service_name,
+            test_case.namespace,
+            tls_enabled,
+            _gateway_is_istio(test_case.llm_service),
+        )
 
     except Exception as e:
         logger.error(f"Failed TLS verification for {service_name}: {e}")
@@ -320,7 +325,49 @@ def test_llm_tls_resources(test_case: TestCase):
             logger.warning(f"Warning: Failed to cleanup service {service_name}: {e}")
 
 
-def _verify_tls_resources(service_name, namespace, tls_enabled):
+_ISTIO_GATEWAY_CONTROLLERS = (
+    "istio.io/gateway-controller",
+    "istio.io/unmanaged-gateway",
+    "openshift.io/gateway-controller/v1",
+)
+
+
+def _gateway_is_istio(llm_service):
+    """Return True when the service routes through an Istio-based Gateway."""
+    spec = getattr(llm_service, "spec", None)
+    router = getattr(spec, "router", None) if spec else None
+    gateway = getattr(router, "gateway", None) if router else None
+    refs = getattr(gateway, "refs", None) if gateway else None
+    if not refs:
+        return False
+    custom_api = client.CustomObjectsApi()
+    for ref in refs:
+        namespace = getattr(ref, "namespace", None) or llm_service.metadata.namespace
+        try:
+            gw = custom_api.get_namespaced_custom_object(
+                group="gateway.networking.k8s.io",
+                version="v1",
+                namespace=namespace,
+                plural="gateways",
+                name=ref.name,
+            )
+            class_name = gw.get("spec", {}).get("gatewayClassName")
+            if not class_name:
+                continue
+            gc = custom_api.get_cluster_custom_object(
+                group="gateway.networking.k8s.io",
+                version="v1",
+                plural="gatewayclasses",
+                name=class_name,
+            )
+        except client.rest.ApiException:
+            continue
+        if gc.get("spec", {}).get("controllerName") in _ISTIO_GATEWAY_CONTROLLERS:
+            return True
+    return False
+
+
+def _verify_tls_resources(service_name, namespace, tls_enabled, istio_gateway=True):
     """Assert TLS resource state matches the enableLLMInferenceServiceTLS flag."""
     label_selector = (
         f"app.kubernetes.io/part-of=llminferenceservice,"
@@ -359,40 +406,33 @@ def _verify_tls_resources(service_name, namespace, tls_enabled):
             f"Workload service appProtocol should be 'https' when TLS enabled, got '{port.app_protocol}'"
         )
     else:
-        # The scheduler DestinationRule carries outlier detection for the ext_proc
-        # cluster, which is unrelated to TLS origination, so it is kept even when
-        # TLS is disabled — only its TLS settings are omitted. Workload and shadow
-        # DestinationRules exist only for TLS origination and are still deleted.
         dr_names = [dr["metadata"]["name"] for dr in dest_rules]
-        assert dr_names == [f"{service_name}-kserve-scheduler"], (
-            f"Expected only the scheduler DestinationRule when TLS is disabled, "
-            f"found {dr_names}"
-        )
-
-        scheduler_dr = dest_rules[0]
-        traffic_policy = scheduler_dr.get("spec", {}).get("trafficPolicy", {})
-        port_settings = traffic_policy.get("portLevelSettings", [])
-        assert len(port_settings) == 1, (
-            f"Expected exactly one portLevelSettings entry for the EPP port, "
-            f"got {len(port_settings)}: {port_settings}"
-        )
-        epp_port_policy = port_settings[0]
-        assert epp_port_policy.get("outlierDetection"), (
-            f"Expected outlier detection on the EPP port when TLS is disabled, "
-            f"got portLevelSettings={epp_port_policy}"
-        )
-        assert "tls" not in epp_port_policy, (
-            f"Expected no TLS on the EPP port when TLS is disabled, "
-            f"got portLevelSettings={epp_port_policy}"
-        )
-        assert "outlierDetection" not in traffic_policy, (
-            f"Expected no top-level outlierDetection (should be port-scoped), "
-            f"got trafficPolicy={traffic_policy}"
-        )
-        assert "tls" not in traffic_policy, (
-            f"Expected no top-level TLS settings on the scheduler DestinationRule "
-            f"when TLS is disabled, got trafficPolicy={traffic_policy}"
-        )
+        if istio_gateway:
+            # On an Istio gateway the scheduler DestinationRule carries outlier
+            # detection for the ext_proc cluster, which is unrelated to TLS
+            # origination, so it is kept even when TLS is disabled — only its TLS
+            # settings are omitted. Workload and shadow DestinationRules exist
+            # only for TLS origination and are still deleted.
+            assert dr_names == [f"{service_name}-kserve-scheduler"], (
+                f"Expected only the scheduler DestinationRule when TLS is disabled "
+                f"on an Istio gateway, found {dr_names}"
+            )
+            traffic_policy = dest_rules[0].get("spec", {}).get("trafficPolicy", {})
+            assert traffic_policy.get("outlierDetection"), (
+                f"Expected outlier detection on the scheduler DestinationRule when "
+                f"TLS is disabled, got trafficPolicy={traffic_policy}"
+            )
+            assert "tls" not in traffic_policy, (
+                f"Expected no TLS settings on the scheduler DestinationRule when "
+                f"TLS is disabled, got trafficPolicy={traffic_policy}"
+            )
+        else:
+            # On a non-Istio gateway the controller deletes the scheduler
+            # DestinationRule too (shouldDeleteScheduler), so none should remain.
+            assert dr_names == [], (
+                f"Expected no DestinationRules on a non-Istio gateway when TLS is "
+                f"disabled, found {dr_names}"
+            )
 
         # Cert secret may or may not exist (Option 2: kept from previous TLS=on state).
         # We only verify it is NOT actively reconciled by checking DestinationRules and ports.

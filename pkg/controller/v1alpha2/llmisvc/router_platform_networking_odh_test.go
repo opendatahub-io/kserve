@@ -23,9 +23,9 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"knative.dev/pkg/network"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
-	"knative.dev/pkg/network"
 )
 
 func newTestSchedulerLLMInferenceService() *v1alpha2.LLMInferenceService {
@@ -47,19 +47,9 @@ func TestSchedulerDestinationRuleAppliesOutlierDetection(t *testing.T) {
 		t.Fatalf("expectedIstioDestinationRuleForScheduler() error = %v", err)
 	}
 
-	portSettings := dr.Spec.GetTrafficPolicy().GetPortLevelSettings()
-	if len(portSettings) != 1 {
-		t.Fatalf("expected 1 port-level setting, got %d", len(portSettings))
-	}
-	ps := portSettings[0]
-
-	if got := ps.GetPort().GetNumber(); got != uint32(defaultSchedulerGRPCPort) {
-		t.Errorf("port = %d, want %d", got, defaultSchedulerGRPCPort)
-	}
-
-	outlierDetection := ps.GetOutlierDetection()
+	outlierDetection := dr.Spec.GetTrafficPolicy().GetOutlierDetection()
 	if outlierDetection == nil {
-		t.Fatal("scheduler DestinationRule must configure outlier detection on the EPP port, otherwise a terminated EPP endpoint keeps receiving ext_proc calls")
+		t.Fatal("scheduler DestinationRule must configure outlier detection, otherwise a terminated EPP endpoint keeps receiving ext_proc calls")
 	}
 
 	if !outlierDetection.GetSplitExternalLocalOriginErrors() {
@@ -82,18 +72,12 @@ func TestSchedulerDestinationRuleAppliesOutlierDetection(t *testing.T) {
 		t.Errorf("maxEjectionPercent = %d, want 100 (FailOpen pool)", got)
 	}
 
-	if ps.GetTls() == nil {
-		t.Error("TLS settings must be present on the EPP port when TLS is enabled")
+	// TLS stays at the top level; port-level settings do not inherit it.
+	if tls := dr.Spec.GetTrafficPolicy().GetTls(); tls == nil {
+		t.Error("TLS settings must be present on the scheduler DestinationRule when TLS is enabled")
 	}
 
-	// Top-level TrafficPolicy must not carry outlier detection or TLS (scoped to port).
-	if dr.Spec.GetTrafficPolicy().GetOutlierDetection() != nil {
-		t.Error("top-level outlier detection must be nil; policy should be scoped to the EPP port")
-	}
-	if dr.Spec.GetTrafficPolicy().GetTls() != nil {
-		t.Error("top-level TLS must be nil; policy should be scoped to the EPP port")
-	}
-
+	// The policy only takes effect if it lands on the cluster the gateway uses for ext_proc.
 	if want := network.GetServiceHostname("qwen-epp-service", "prod"); dr.Spec.GetHost() != want {
 		t.Errorf("host = %q, want %q", dr.Spec.GetHost(), want)
 	}
@@ -105,17 +89,11 @@ func TestSchedulerDestinationRuleKeptWithoutTLS(t *testing.T) {
 		t.Fatalf("expectedIstioDestinationRuleForScheduler() error = %v", err)
 	}
 
-	portSettings := dr.Spec.GetTrafficPolicy().GetPortLevelSettings()
-	if len(portSettings) != 1 {
-		t.Fatalf("expected 1 port-level setting, got %d", len(portSettings))
+	if tls := dr.Spec.GetTrafficPolicy().GetTls(); tls != nil {
+		t.Errorf("TLS settings must be omitted when TLS is disabled, got %v", tls)
 	}
-	ps := portSettings[0]
-
-	if ps.GetTls() != nil {
-		t.Errorf("TLS settings must be omitted on the EPP port when TLS is disabled, got %v", ps.GetTls())
-	}
-	if ps.GetOutlierDetection() == nil {
-		t.Error("outlier detection must be present on the EPP port even when TLS is disabled")
+	if dr.Spec.GetTrafficPolicy().GetOutlierDetection() == nil {
+		t.Error("outlier detection must be present even when TLS is disabled")
 	}
 	if want := network.GetServiceHostname("qwen-epp-service", "prod"); dr.Spec.GetHost() != want {
 		t.Errorf("host = %q, want %q", dr.Spec.GetHost(), want)
@@ -146,9 +124,9 @@ func TestSchedulerDestinationRuleOutlierDetectionDriftIsReconciled(t *testing.T)
 	}
 
 	current := expected.DeepCopy()
-	current.Spec.TrafficPolicy.PortLevelSettings = nil
+	current.Spec.TrafficPolicy.OutlierDetection = nil
 
 	if semanticDestinationRuleIsEqual(expected, current) {
-		t.Fatal("scheduler DestinationRule without port-level outlier detection compared equal to the expected one; reconcile would not restore the policy")
+		t.Fatal("scheduler DestinationRule without outlier detection compared equal to the expected one; reconcile would not restore the policy")
 	}
 }
