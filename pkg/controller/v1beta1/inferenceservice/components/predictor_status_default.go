@@ -22,10 +22,12 @@ import (
 	"context"
 
 	appsv1 "k8s.io/api/apps/v1"
+	"knative.dev/pkg/apis"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 )
 
-func (p *Predictor) propagateBlockedPodStatus(_ context.Context, _ *v1beta1.InferenceService, _ []*appsv1.Deployment) error {
+func (p *Predictor) propagateBlockedPodStatus(_ context.Context, isvc *v1beta1.InferenceService, deployments []*appsv1.Deployment, url *apis.URL) error {
+	isvc.Status.PropagateRawStatus(v1beta1.PredictorComponent, deployments, url)
 	return nil
 }

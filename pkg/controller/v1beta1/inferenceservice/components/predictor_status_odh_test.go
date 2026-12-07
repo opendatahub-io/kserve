@@ -20,6 +20,7 @@ package components
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -97,6 +98,9 @@ func TestPropagateBlockedPodStatus(t *testing.T) {
 			})
 			deployment := &appsv1.Deployment{
 				ObjectMeta: metav1.ObjectMeta{Name: deploymentName},
+				Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{
+					constants.RawDeploymentAppLabel: constants.GetRawServiceLabel(deploymentName),
+				}}},
 				Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{
 					Type: appsv1.DeploymentAvailable, Status: tc.available,
 					Reason: genericReason, Message: genericMessage,
@@ -113,8 +117,7 @@ func TestPropagateBlockedPodStatus(t *testing.T) {
 				})
 			}
 			deployments := []*appsv1.Deployment{deployment}
-			isvc.Status.PropagateRawStatus(v1beta1.PredictorComponent, deployments, nil)
-			if err := predictor.propagateBlockedPodStatus(context.Background(), isvc, deployments); err != nil {
+			if err := predictor.propagateBlockedPodStatus(context.Background(), isvc, deployments, nil); err != nil {
 				t.Fatal(err)
 			}
 			condition := isvc.Status.GetCondition(v1beta1.PredictorReady)
@@ -130,8 +133,7 @@ func TestPropagateBlockedPodStatus(t *testing.T) {
 				unblocked := tc.pod.DeepCopy()
 				unblocked.Status.Conditions = nil
 				predictor.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(unblocked).Build()
-				isvc.Status.PropagateRawStatus(v1beta1.PredictorComponent, deployments, nil)
-				if err := predictor.propagateBlockedPodStatus(context.Background(), isvc, deployments); err != nil {
+				if err := predictor.propagateBlockedPodStatus(context.Background(), isvc, deployments, nil); err != nil {
 					t.Fatal(err)
 				}
 				condition = isvc.Status.GetCondition(v1beta1.PredictorReady)
@@ -140,5 +142,56 @@ func TestPropagateBlockedPodStatus(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPropagateBlockedNamedWorkerPodStatus(t *testing.T) {
+	const workerApp = "isvc.test-blue-predictor-worker"
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker-pod", Namespace: "default", Labels: map[string]string{
+			constants.InferenceServicePodLabelKey: "test",
+			constants.KServiceComponentLabel:      string(v1beta1.PredictorComponent),
+			constants.RawDeploymentAppLabel:        workerApp,
+		}},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{
+			Type: corev1.PodScheduled, Status: corev1.ConditionFalse,
+			Reason: "Unschedulable", Message: "worker cannot schedule",
+		}}},
+	}
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	predictor := &Predictor{client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()}
+	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"}}
+	isvc.Status.InitializeConditions()
+	deployments := []*appsv1.Deployment{{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-predictor-worker"},
+		Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{
+			constants.RawDeploymentAppLabel: workerApp,
+		}}},
+		Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{
+			Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue,
+			Reason: "ReplicaSetUpdated", Message: "waiting for worker",
+		}}},
+	}}
+	if err := predictor.propagateBlockedPodStatus(context.Background(), isvc, deployments, nil); err != nil {
+		t.Fatal(err)
+	}
+	condition := isvc.Status.GetCondition(v1beta1.PredictorReady)
+	if condition == nil || condition.Reason != "Unschedulable" || condition.Message != "worker cannot schedule" {
+		t.Fatalf("PredictorReady = %+v; want worker scheduling failure", condition)
+	}
+
+	// Reconciliation with the same Pod and a progressing Deployment must retain
+	// transition times and therefore must not request another status write.
+	want := isvc.Status.DeepCopy()
+	for range 2 {
+		if err := predictor.propagateBlockedPodStatus(context.Background(), isvc, deployments, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(want, &isvc.Status) {
+			t.Fatalf("unchanged blocked state changed status: got %+v, want %+v", isvc.Status, *want)
+		}
 	}
 }

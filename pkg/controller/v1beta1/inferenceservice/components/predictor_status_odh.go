@@ -24,6 +24,8 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -33,14 +35,20 @@ import (
 
 // propagateBlockedPodStatus refines an unavailable Deployment's generic condition
 // with the reason reported by one of its predictor pods.
-func (p *Predictor) propagateBlockedPodStatus(ctx context.Context, isvc *v1beta1.InferenceService, deployments []*appsv1.Deployment) error {
-	if len(deployments) == 0 || isvc.Status.IsConditionReady(v1beta1.PredictorReady) {
+func (p *Predictor) propagateBlockedPodStatus(ctx context.Context, isvc *v1beta1.InferenceService, deployments []*appsv1.Deployment, url *apis.URL) error {
+	// Resolve the Deployment condition on a copy so a progressing Deployment cannot
+	// briefly change the persisted predictor condition to Unknown before the Pod
+	// failure replaces it.
+	status := isvc.Status.DeepCopy()
+	status.PropagateRawStatus(v1beta1.PredictorComponent, deployments, url)
+	if len(deployments) == 0 || status.IsConditionReady(v1beta1.PredictorReady) {
+		isvc.Status = *status
 		return nil
 	}
 
 	// A ready Deployment can still have a ReplicaFailure condition. Preserve that
 	// condition rather than replacing it with a failure from a different pod.
-	deploymentApps := make(map[string]struct{}, len(deployments))
+	var selectors []labels.Selector
 	for _, deployment := range deployments {
 		if deployment == nil {
 			continue
@@ -52,11 +60,16 @@ func (p *Predictor) propagateBlockedPodStatus(ctx context.Context, isvc *v1beta1
 				break
 			}
 		}
-		if !available {
-			deploymentApps[constants.GetRawServiceLabel(deployment.Name)] = struct{}{}
+		if !available && deployment.Spec.Selector != nil {
+			selector, err := metav1.LabelSelectorAsSelector(deployment.Spec.Selector)
+			if err != nil {
+				return err
+			}
+			selectors = append(selectors, selector)
 		}
 	}
-	if len(deploymentApps) == 0 {
+	if len(selectors) == 0 {
+		isvc.Status = *status
 		return nil
 	}
 
@@ -74,18 +87,28 @@ func (p *Predictor) propagateBlockedPodStatus(ctx context.Context, isvc *v1beta1
 		if !pod.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if _, ok := deploymentApps[pod.Labels[constants.RawDeploymentAppLabel]]; !ok {
+		matched := false
+		for _, selector := range selectors {
+			if selector.Matches(labels.Set(pod.Labels)) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			continue
 		}
 		if reason, message := v1beta1.PodBlockedReason(pod); reason != "" {
+			isvc.Status.Components = status.Components
+			isvc.Status.ObservedGeneration = status.ObservedGeneration
 			isvc.Status.SetCondition(v1beta1.PredictorReady, &apis.Condition{
 				Type:    v1beta1.PredictorReady,
 				Status:  corev1.ConditionFalse,
 				Reason:  reason,
 				Message: message,
 			})
-			break
+			return nil
 		}
 	}
+	isvc.Status = *status
 	return nil
 }

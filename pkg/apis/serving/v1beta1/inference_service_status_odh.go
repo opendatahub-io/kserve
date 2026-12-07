@@ -18,7 +18,35 @@ limitations under the License.
 
 package v1beta1
 
-import corev1 "k8s.io/api/core/v1"
+import (
+	corev1 "k8s.io/api/core/v1"
+	"knative.dev/pkg/apis"
+)
+
+// MarkPredictorIngressNotCreated records the ingress failure while keeping the
+// predictor diagnostic on Ready. The predictor failure is the root cause here.
+func (ss *InferenceServiceStatus) MarkPredictorIngressNotCreated() {
+	ingressCondition := &apis.Condition{
+		Type:   IngressReady,
+		Status: corev1.ConditionFalse,
+		Reason: "Predictor ingress not created",
+	}
+	if !ss.IsConditionFalse(PredictorReady) {
+		ss.SetCondition(IngressReady, ingressCondition)
+		return
+	}
+
+	// MarkFalse(IngressReady) would replace Ready with the secondary ingress
+	// failure, and setting PredictorReady again would change Ready's transition
+	// time on every reconcile. Record the dependent condition directly instead.
+	ingressCondition.Severity = apis.ConditionSeverityError
+	conditionSet.Manage(ss).SetCondition(*ingressCondition)
+	predictor := ss.GetCondition(PredictorReady)
+	ready := ss.GetCondition(apis.ConditionReady)
+	if ready == nil || ready.Status != predictor.Status || ready.Reason != predictor.Reason || ready.Message != predictor.Message {
+		ss.SetCondition(PredictorReady, predictor)
+	}
+}
 
 // PodBlockedReason returns an actionable scheduling or container waiting reason.
 // Scheduling takes precedence because a pod cannot reach any container while unscheduled.

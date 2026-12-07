@@ -19,11 +19,38 @@ limitations under the License.
 package v1beta1
 
 import (
+	"reflect"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"knative.dev/pkg/apis"
 )
+
+func TestMarkPredictorIngressNotCreatedPreservesPredictorFailure(t *testing.T) {
+	status := &InferenceServiceStatus{}
+	status.InitializeConditions()
+	status.SetCondition(PredictorReady, &apis.Condition{
+		Type: PredictorReady, Status: corev1.ConditionFalse,
+		Reason: "Unschedulable", Message: "1 Insufficient nvidia.com/gpu",
+	})
+	status.MarkPredictorIngressNotCreated()
+	for _, conditionType := range []apis.ConditionType{PredictorReady, apis.ConditionReady} {
+		condition := status.GetCondition(conditionType)
+		if condition == nil || condition.Reason != "Unschedulable" || condition.Message != "1 Insufficient nvidia.com/gpu" {
+			t.Fatalf("%s = %+v; want predictor scheduling failure", conditionType, condition)
+		}
+	}
+	ingress := status.GetCondition(IngressReady)
+	if ingress == nil || ingress.Status != corev1.ConditionFalse || ingress.Reason != "Predictor ingress not created" {
+		t.Fatalf("IngressReady = %+v; want ingress failure", ingress)
+	}
+	want := status.DeepCopy()
+	status.MarkPredictorIngressNotCreated()
+	if !reflect.DeepEqual(status, want) {
+		t.Fatalf("repeated ingress failure changed status: got %+v, want %+v", status, want)
+	}
+}
 
 func TestPodBlockedReason(t *testing.T) {
 	for _, reason := range []string{"ErrImagePull", "ImagePullBackOff", "CrashLoopBackOff", "CreateContainerConfigError", "CreateContainerError", "InvalidImageName"} {
