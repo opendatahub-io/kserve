@@ -22,6 +22,7 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/kserve/kserve/pkg/constants"
 	kserveTypes "github.com/kserve/kserve/pkg/types"
@@ -30,8 +31,8 @@ import (
 
 // applyPlatformStorageCABundle gives the storage-initializer of hf:// downloads a CA
 // bundle when it has none: the bundle configured for the storage initializer when
-// there is one, otherwise the namespace's odh-kserve-custom-ca-bundle. current is
-// the live storage-initializer, or nil.
+// there is one, otherwise the namespace's odh-kserve-custom-ca-bundle. Either way the
+// mount is optional. current is the live storage-initializer, or nil.
 func applyPlatformStorageCABundle(namespace string, current *corev1.Container, podSpec *corev1.PodSpec, initContainer *corev1.Container, storageConfig *kserveTypes.StorageInitializerConfig) {
 	if initContainer == nil || !addsCABundle(current, initContainer.Args) {
 		return
@@ -49,11 +50,23 @@ func applyPlatformStorageCABundle(namespace string, current *corev1.Container, p
 		// A configured bundle wins over the platform default.
 		if needCaBundleMount(storageConfig.CaBundleConfigMapName, initContainer) {
 			injectCaBundle(namespace, podSpec, initContainer, storageConfig)
+			// injectCaBundle requires the ConfigMap. These downloads ran without a
+			// bundle before, so a namespace without it still has to start the pod.
+			setCABundleOptional(podSpec)
 			return
 		}
 		mountPath = storageConfig.CaBundleVolumeMountPath
 	}
 	utils.DefaultODHCustomCABundle(podSpec, initContainer, mountPath)
+}
+
+// setCABundleOptional lets the pod start when the CA bundle ConfigMap is missing.
+func setCABundleOptional(podSpec *corev1.PodSpec) {
+	for i := range podSpec.Volumes {
+		if volume := &podSpec.Volumes[i]; volume.Name == CaBundleVolumeName && volume.ConfigMap != nil {
+			volume.ConfigMap.Optional = ptr.To(true)
+		}
+	}
 }
 
 // addsCABundle reports whether the storage-initializer may get a CA bundle. It

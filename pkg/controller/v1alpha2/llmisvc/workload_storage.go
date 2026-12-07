@@ -366,6 +366,7 @@ func (r *LLMISVCReconciler) attachHfModelArtifact(ctx context.Context, serviceAc
 			err := r.Get(ctx, types.NamespacedName{Name: constants.LLMISVCDefaultServiceAccountName, Namespace: llmSvc.Namespace}, serviceAccount)
 			if err != nil {
 				log.FromContext(ctx).Error(err, "Failed to find default service account", "namespace", llmSvc.Namespace)
+				applyPlatformStorageCABundle(llmSvc.Namespace, utils.GetInitContainerWithName(&curr, constants.StorageInitializerContainerName), podSpec, initContainer, storageConfig)
 				return nil
 			}
 		}
@@ -573,6 +574,7 @@ func (r *LLMISVCReconciler) attachMultiStorageDownloads(
 		if err != nil {
 			log.FromContext(ctx).Error(err, "Failed to find default service account", "namespace", llmSvc.Namespace)
 			injectCaBundle(llmSvc.Namespace, podSpec, initPtr, storageConfig)
+			applyPlatformStorageCABundle(llmSvc.Namespace, utils.GetInitContainerWithName(&curr, constants.StorageInitializerContainerName), podSpec, initPtr, storageConfig)
 			return nil
 		}
 	}
