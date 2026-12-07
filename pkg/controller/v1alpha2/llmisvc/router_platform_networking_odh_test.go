@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"knative.dev/pkg/network"
 )
 
 func newTestSchedulerLLMInferenceService() *v1alpha2.LLMInferenceService {
@@ -46,19 +47,27 @@ func TestSchedulerDestinationRuleAppliesOutlierDetection(t *testing.T) {
 		t.Fatalf("expectedIstioDestinationRuleForScheduler() error = %v", err)
 	}
 
-	outlierDetection := dr.Spec.GetTrafficPolicy().GetOutlierDetection()
-	if outlierDetection == nil {
-		t.Fatal("scheduler DestinationRule must configure outlier detection, otherwise a terminated EPP endpoint keeps receiving ext_proc calls")
+	portSettings := dr.Spec.GetTrafficPolicy().GetPortLevelSettings()
+	if len(portSettings) != 1 {
+		t.Fatalf("expected 1 port-level setting, got %d", len(portSettings))
+	}
+	ps := portSettings[0]
+
+	if got := ps.GetPort().GetNumber(); got != uint32(defaultSchedulerGRPCPort) {
+		t.Errorf("port = %d, want %d", got, defaultSchedulerGRPCPort)
 	}
 
-	// A dead gRPC endpoint answers nothing, so only local-origin failures identify it.
+	outlierDetection := ps.GetOutlierDetection()
+	if outlierDetection == nil {
+		t.Fatal("scheduler DestinationRule must configure outlier detection on the EPP port, otherwise a terminated EPP endpoint keeps receiving ext_proc calls")
+	}
+
 	if !outlierDetection.GetSplitExternalLocalOriginErrors() {
 		t.Error("splitExternalLocalOriginErrors must be true so connection failures are counted as local-origin")
 	}
 	if got := outlierDetection.GetConsecutiveLocalOriginFailures().GetValue(); got != 1 {
 		t.Errorf("consecutiveLocalOriginFailures = %d, want 1", got)
 	}
-	// A single unhealthy request must not eject a healthy EPP.
 	if got := outlierDetection.GetConsecutive_5XxErrors().GetValue(); got != 5 {
 		t.Errorf("consecutive5xxErrors = %d, want 5", got)
 	}
@@ -68,41 +77,61 @@ func TestSchedulerDestinationRuleAppliesOutlierDetection(t *testing.T) {
 	if got := outlierDetection.GetBaseEjectionTime().AsDuration(); got != 10*time.Second {
 		t.Errorf("baseEjectionTime = %v, want 10s", got)
 	}
-	// The EPP is typically a single replica and fail-open, so ejecting it entirely
-	// is the point: the request then fails locally instead of streaming to a dead pod.
+	// Inline pool defaults to FailOpen, so maxEjectionPercent should be 100.
 	if got := outlierDetection.GetMaxEjectionPercent(); got != 100 {
-		t.Errorf("maxEjectionPercent = %d, want 100", got)
+		t.Errorf("maxEjectionPercent = %d, want 100 (FailOpen pool)", got)
 	}
 
-	// The policy only takes effect if it lands on the cluster the gateway uses for ext_proc.
-	if want := "qwen-epp-service.prod.svc.cluster.local"; dr.Spec.GetHost() != want {
+	if ps.GetTls() == nil {
+		t.Error("TLS settings must be present on the EPP port when TLS is enabled")
+	}
+
+	// Top-level TrafficPolicy must not carry outlier detection or TLS (scoped to port).
+	if dr.Spec.GetTrafficPolicy().GetOutlierDetection() != nil {
+		t.Error("top-level outlier detection must be nil; policy should be scoped to the EPP port")
+	}
+	if dr.Spec.GetTrafficPolicy().GetTls() != nil {
+		t.Error("top-level TLS must be nil; policy should be scoped to the EPP port")
+	}
+
+	if want := network.GetServiceHostname("qwen-epp-service", "prod"); dr.Spec.GetHost() != want {
 		t.Errorf("host = %q, want %q", dr.Spec.GetHost(), want)
 	}
 }
 
 func TestSchedulerDestinationRuleKeptWithoutTLS(t *testing.T) {
-	// Outlier detection and the connection pool are not TLS settings. When TLS is
-	// disabled the rule must still be created, with the TLS block omitted, or the
-	// gateway loses endpoint exclusion entirely.
 	dr, err := (&LLMISVCReconciler{}).expectedIstioDestinationRuleForScheduler(t.Context(), newTestSchedulerLLMInferenceService(), false)
 	if err != nil {
 		t.Fatalf("expectedIstioDestinationRuleForScheduler() error = %v", err)
 	}
 
-	if tls := dr.Spec.GetTrafficPolicy().GetTls(); tls != nil {
-		t.Errorf("TLS settings must be omitted when TLS is disabled, got %v", tls)
+	portSettings := dr.Spec.GetTrafficPolicy().GetPortLevelSettings()
+	if len(portSettings) != 1 {
+		t.Fatalf("expected 1 port-level setting, got %d", len(portSettings))
 	}
-	if dr.Spec.GetTrafficPolicy().GetOutlierDetection() == nil {
-		t.Error("outlier detection must be present even when TLS is disabled")
+	ps := portSettings[0]
+
+	if ps.GetTls() != nil {
+		t.Errorf("TLS settings must be omitted on the EPP port when TLS is disabled, got %v", ps.GetTls())
 	}
-	if want := "qwen-epp-service.prod.svc.cluster.local"; dr.Spec.GetHost() != want {
+	if ps.GetOutlierDetection() == nil {
+		t.Error("outlier detection must be present on the EPP port even when TLS is disabled")
+	}
+	if want := network.GetServiceHostname("qwen-epp-service", "prod"); dr.Spec.GetHost() != want {
 		t.Errorf("host = %q, want %q", dr.Spec.GetHost(), want)
 	}
 }
 
+func TestSchedulerDestinationRuleFailClosePool(t *testing.T) {
+	// A FailClose pool must cap ejection at 50% to avoid ejecting the sole
+	// endpoint, which would reject every request for the ejection window.
+	od := newSchedulerOutlierDetection(false)
+	if got := od.GetMaxEjectionPercent(); got != 50 {
+		t.Errorf("maxEjectionPercent = %d, want 50 (FailClose pool)", got)
+	}
+}
+
 func TestWorkloadDestinationRuleKeepsAllEndpoints(t *testing.T) {
-	// Only the scheduler cluster carries ext_proc traffic. Ejecting model server
-	// endpoints would change inference load balancing and is out of scope here.
 	dr := (&LLMISVCReconciler{}).expectedIstioDestinationRuleForWorkload(t.Context(), newTestSchedulerLLMInferenceService())
 
 	if outlierDetection := dr.Spec.GetTrafficPolicy().GetOutlierDetection(); outlierDetection != nil {
@@ -111,18 +140,15 @@ func TestWorkloadDestinationRuleKeepsAllEndpoints(t *testing.T) {
 }
 
 func TestSchedulerDestinationRuleOutlierDetectionDriftIsReconciled(t *testing.T) {
-	// A DestinationRule that lost the policy must compare unequal, otherwise the
-	// shared Reconciliation predicate skips the update and the policy never
-	// survives an operator or manual change.
 	expected, err := (&LLMISVCReconciler{}).expectedIstioDestinationRuleForScheduler(t.Context(), newTestSchedulerLLMInferenceService(), true)
 	if err != nil {
 		t.Fatalf("expectedIstioDestinationRuleForScheduler() error = %v", err)
 	}
 
 	current := expected.DeepCopy()
-	current.Spec.TrafficPolicy.OutlierDetection = nil
+	current.Spec.TrafficPolicy.PortLevelSettings = nil
 
 	if semanticDestinationRuleIsEqual(expected, current) {
-		t.Fatal("scheduler DestinationRule without outlier detection compared equal to the expected one; reconcile would not restore the policy")
+		t.Fatal("scheduler DestinationRule without port-level outlier detection compared equal to the expected one; reconcile would not restore the policy")
 	}
 }

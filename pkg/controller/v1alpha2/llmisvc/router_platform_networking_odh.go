@@ -193,12 +193,8 @@ func (r *LLMISVCReconciler) reconcileIstioDestinationRuleForScheduler(ctx contex
 }
 
 func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, enableTLS bool) (*istioapi.DestinationRule, error) {
-	trafficPolicy := &istionetworking.TrafficPolicy{
-		OutlierDetection: newSchedulerOutlierDetection(),
-	}
-	if enableTLS {
-		trafficPolicy.Tls = newIstioTlsSettings(schedulerTlsRotationEnabled(llmSvc), "")
-	}
+	failOpen := true
+	var eppPort uint32 = uint32(defaultSchedulerGRPCPort)
 
 	dr := &istioapi.DestinationRule{
 		ObjectMeta: metav1.ObjectMeta{
@@ -215,15 +211,18 @@ func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context
 			},
 		},
 		Spec: istionetworking.DestinationRule{
-			TrafficPolicy: trafficPolicy,
+			TrafficPolicy: &istionetworking.TrafficPolicy{},
 			ExportTo:      []string{"*"},
 		},
 	}
 
 	if llmSvc.Spec.Router != nil && llmSvc.Spec.Router.Scheduler != nil {
 		name := llmSvc.Spec.Router.EPPServiceName(llmSvc)
+
+		var pool *igwapi.InferencePool
 		if llmSvc.Spec.Router.Scheduler.Pool.HasRef() {
-			pool, err := r.getInferencePool(ctx, llmSvc)
+			var err error
+			pool, err = r.getInferencePool(ctx, llmSvc)
 			if err != nil {
 				return nil, err
 			}
@@ -231,16 +230,59 @@ func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context
 				name = string(pool.Spec.EndpointPickerRef.Name)
 			}
 		}
+
+		failOpen, eppPort = resolveSchedulerPoolConfig(llmSvc, pool)
 		hostname := network.GetServiceHostname(name, llmSvc.GetNamespace())
 		dr.Spec.Host = hostname
-		if dr.Spec.GetTrafficPolicy().GetTls() != nil {
-			dr.Spec.TrafficPolicy.Tls.Sni = hostname
+
+		portPolicy := &istionetworking.TrafficPolicy_PortTrafficPolicy{
+			Port: &istionetworking.PortSelector{Number: eppPort},
+			OutlierDetection: newSchedulerOutlierDetection(failOpen),
 		}
+		if enableTLS {
+			portPolicy.Tls = newIstioTlsSettings(schedulerTlsRotationEnabled(llmSvc), hostname)
+		}
+		dr.Spec.TrafficPolicy.PortLevelSettings = []*istionetworking.TrafficPolicy_PortTrafficPolicy{portPolicy}
 	}
 
 	log.FromContext(ctx).V(2).Info("Expected destination rule for scheduler", "destinationrule", dr)
 
 	return dr, nil
+}
+
+// resolveSchedulerPoolConfig returns the failure mode (as failOpen bool) and
+// the ext_proc service port for the scheduler's InferencePool. For inline
+// pools the values come from the merged spec; for referenced pools the values
+// come from the pool object (with FailClose as the CRD default). When no pool
+// information is available, the defaults match the kserve-config-llm-scheduler
+// preset: FailOpen and port 9002.
+func resolveSchedulerPoolConfig(llmSvc *v1alpha2.LLMInferenceService, pool *igwapi.InferencePool) (failOpen bool, port uint32) {
+	failOpen = true
+	port = uint32(defaultSchedulerGRPCPort)
+
+	if llmSvc.Spec.Router == nil || llmSvc.Spec.Router.Scheduler == nil {
+		return
+	}
+
+	if pool != nil {
+		failOpen = pool.Spec.EndpointPickerRef.FailureMode == igwapi.EndpointPickerFailOpen
+		if pool.Spec.EndpointPickerRef.Port != nil && pool.Spec.EndpointPickerRef.Port.Number > 0 {
+			port = uint32(pool.Spec.EndpointPickerRef.Port.Number)
+		}
+		return
+	}
+
+	// Inline pool: read from the merged spec.
+	if llmSvc.Spec.Router.Scheduler.Pool != nil &&
+		llmSvc.Spec.Router.Scheduler.Pool.Spec != nil &&
+		llmSvc.Spec.Router.Scheduler.Pool.Spec.EndpointPickerRef != nil {
+		epr := llmSvc.Spec.Router.Scheduler.Pool.Spec.EndpointPickerRef
+		failOpen = epr.FailureMode == igwapi.EndpointPickerFailOpen
+		if epr.Port != nil && epr.Port.Number > 0 {
+			port = uint32(epr.Port.Number)
+		}
+	}
+	return
 }
 
 func (r *LLMISVCReconciler) expectedIstioDestinationRuleForShadowService(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (*istioapi.DestinationRule, error) {
@@ -388,27 +430,24 @@ func newIstioTlsSettings(rotationEnabled bool, sni string) *istionetworking.Clie
 // guard for endpoints that do answer, and is deliberately looser so a single bad
 // request cannot eject a healthy EPP.
 //
-// Ejecting on the first failure and allowing 100% ejection is intentional: the EPP
-// is typically a single replica and there is nothing else to route to, so the goal
-// is to stop stream establishment attempts quickly. Istio sets the Envoy panic
-// threshold to 0 whenever outlier detection is configured (it is "not typically
-// applicable in k8s environments with few pods per service"), so ejection stays
-// effective for a single-endpoint cluster.
-func newSchedulerOutlierDetection() *istionetworking.OutlierDetection {
+// maxEjectionPercent depends on the pool's failure mode: FailOpen pools set 100
+// so that a single-replica EPP is ejected entirely (the gateway then skips the
+// scheduler and routes directly); FailClose pools cap at 50 to avoid ejecting the
+// sole endpoint, which would reject every request for the ejection window — worse
+// than retrying the dead endpoint, which at least recovers immediately when the
+// EPP restarts at the same address.
+func newSchedulerOutlierDetection(failOpen bool) *istionetworking.OutlierDetection {
+	maxEjectionPercent := int32(50)
+	if failOpen {
+		maxEjectionPercent = 100
+	}
 	return &istionetworking.OutlierDetection{
-		Interval: durationpb.New(5 * time.Second),
-		// Ejection is time-based, not health-based: a recovered EPP is only
-		// re-admitted when the ejection expires, and every request during that
-		// window skips the scheduler. 30s kept a recovered EPP out of rotation
-		// for 36-39s (and the next ejection doubles it); 10s measured 12-14s at
-		// the cost of roughly 12 more failed requests per minute of outage.
+		Interval:                       durationpb.New(5 * time.Second),
 		BaseEjectionTime:               durationpb.New(10 * time.Second),
 		Consecutive_5XxErrors:          wrapperspb.UInt32(5),
 		ConsecutiveLocalOriginFailures: wrapperspb.UInt32(1),
 		SplitExternalLocalOriginErrors: true,
-		// Fail-open EPP, typically one replica. Envoy skips an ejection that would
-		// exceed this cap, so a single-endpoint cluster needs 100 to eject at all.
-		MaxEjectionPercent: 100,
+		MaxEjectionPercent:             maxEjectionPercent,
 	}
 }
 

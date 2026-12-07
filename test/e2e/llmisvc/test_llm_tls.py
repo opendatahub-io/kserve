@@ -359,9 +359,39 @@ def _verify_tls_resources(service_name, namespace, tls_enabled):
             f"Workload service appProtocol should be 'https' when TLS enabled, got '{port.app_protocol}'"
         )
     else:
-        assert len(dest_rules) == 0, (
-            f"Expected no DestinationRules when TLS is disabled, but found {len(dest_rules)}: "
-            f"{[dr['metadata']['name'] for dr in dest_rules]}"
+        # The scheduler DestinationRule carries outlier detection for the ext_proc
+        # cluster, which is unrelated to TLS origination, so it is kept even when
+        # TLS is disabled — only its TLS settings are omitted. Workload and shadow
+        # DestinationRules exist only for TLS origination and are still deleted.
+        dr_names = [dr["metadata"]["name"] for dr in dest_rules]
+        assert dr_names == [f"{service_name}-kserve-scheduler"], (
+            f"Expected only the scheduler DestinationRule when TLS is disabled, "
+            f"found {dr_names}"
+        )
+
+        scheduler_dr = dest_rules[0]
+        traffic_policy = scheduler_dr.get("spec", {}).get("trafficPolicy", {})
+        port_settings = traffic_policy.get("portLevelSettings", [])
+        assert len(port_settings) == 1, (
+            f"Expected exactly one portLevelSettings entry for the EPP port, "
+            f"got {len(port_settings)}: {port_settings}"
+        )
+        epp_port_policy = port_settings[0]
+        assert epp_port_policy.get("outlierDetection"), (
+            f"Expected outlier detection on the EPP port when TLS is disabled, "
+            f"got portLevelSettings={epp_port_policy}"
+        )
+        assert "tls" not in epp_port_policy, (
+            f"Expected no TLS on the EPP port when TLS is disabled, "
+            f"got portLevelSettings={epp_port_policy}"
+        )
+        assert "outlierDetection" not in traffic_policy, (
+            f"Expected no top-level outlierDetection (should be port-scoped), "
+            f"got trafficPolicy={traffic_policy}"
+        )
+        assert "tls" not in traffic_policy, (
+            f"Expected no top-level TLS settings on the scheduler DestinationRule "
+            f"when TLS is disabled, got trafficPolicy={traffic_policy}"
         )
 
         # Cert secret may or may not exist (Option 2: kept from previous TLS=on state).
