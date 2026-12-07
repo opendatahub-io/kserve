@@ -61,9 +61,11 @@ var _ = Describe("RawDeployment blocked predictor status", func() {
 				Name: key.Name, Namespace: key.Namespace,
 				Annotations: getDefaultAnnotations(constants.AutoscalerClassNone),
 			},
-			Spec: v1beta1.InferenceServiceSpec{Predictor: v1beta1.PredictorSpec{
-				Tensorflow: &v1beta1.TFServingSpec{PredictorExtensionSpec: getCommonPredictorExtensionSpec()},
-			}},
+			Spec: v1beta1.InferenceServiceSpec{
+				Predictor: v1beta1.PredictorSpec{
+					Tensorflow: &v1beta1.TFServingSpec{PredictorExtensionSpec: getCommonPredictorExtensionSpec()},
+				},
+			},
 		}
 		isvc.DefaultInferenceService(nil, nil, &v1beta1.SecurityConfig{AutoMountServiceAccountToken: false}, nil, nil)
 		Expect(k8sClient.Create(ctx, isvc)).To(Succeed())
@@ -99,7 +101,7 @@ var _ = Describe("RawDeployment blocked predictor status", func() {
 			deployment.Status.Conditions = []appsv1.DeploymentCondition{{
 				Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue,
 				Reason: "ReplicaSetUpdated", Message: "waiting for predictor",
-		}}
+			}}
 			return k8sClient.Status().Update(ctx, deployment)
 		})).To(Succeed())
 
