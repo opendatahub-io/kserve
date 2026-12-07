@@ -7,8 +7,22 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// retargetServiceMonitorServerNames rewrites the namespace segment of every
-// ServiceMonitor endpoint's tlsConfig.serverName to applicationsNS, and reports
+// managedServerNameMonitors names the ServiceMonitors whose serverName the
+// component manifests resolve at build time, and so the only ones this module
+// corrects. A monitor outside this set is left alone: its serverName may name a
+// Service in another namespace on purpose, and nothing here can tell that apart
+// from a stale value.
+var managedServerNameMonitors = map[string]struct{}{
+	"odh-model-controller-metrics-monitor": {},
+	"model-serving-api-metrics":            {},
+}
+
+// TODO(RHAI-149685): remove this file once odh-model-controller resolves
+// serverName from its own NAMESPACE param and that change has reached the
+// prefetched manifests. The rewrite below is then a no-op.
+//
+// retargetServiceMonitorServerNames rewrites the namespace segment of the
+// managed ServiceMonitors' tlsConfig.serverName to applicationsNS, and reports
 // how many endpoints it changed.
 //
 // The component manifests resolve serverName with a kustomize `replacements`
@@ -22,7 +36,8 @@ import (
 // service-CA certificate does not carry, and the target stays down with an x509
 // hostname mismatch.
 //
-// Only cluster-local Service DNS names are rewritten; see retargetServiceDNSName.
+// Within those monitors, only cluster-local Service DNS names are rewritten;
+// see retargetServiceDNSName.
 func retargetServiceMonitorServerNames(resources []unstructured.Unstructured, applicationsNS string) (int, error) {
 	if applicationsNS == "" {
 		return 0, nil
@@ -34,6 +49,9 @@ func retargetServiceMonitorServerNames(resources []unstructured.Unstructured, ap
 			continue
 		}
 		name := resources[i].GetName()
+		if _, managed := managedServerNameMonitors[name]; !managed {
+			continue
+		}
 
 		// NestedSlice deep-copies, so the endpoints have to be written back.
 		endpoints, found, err := unstructured.NestedSlice(resources[i].Object, "spec", "endpoints")

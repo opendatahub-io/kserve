@@ -68,7 +68,7 @@ func TestRetargetServiceMonitorServerNames_RewritesNamespaceSegment(t *testing.T
 
 func TestRetargetServiceMonitorServerNames_HandlesEveryEndpoint(t *testing.T) {
 	g := NewWithT(t)
-	resources := []unstructured.Unstructured{serviceMonitor("multi",
+	resources := []unstructured.Unstructured{serviceMonitor("odh-model-controller-metrics-monitor",
 		"metrics.odh-model-controller-system.svc",
 		"metrics.odh-model-controller-system.svc.cluster.local",
 		"", // endpoint whose tlsConfig omits serverName
@@ -89,11 +89,11 @@ func TestRetargetServiceMonitorServerNames_LeavesUnrelatedValuesAlone(t *testing
 	g := NewWithT(t)
 	// An external hostname, an already-correct name, and a non-ServiceMonitor
 	// resource that happens to carry the same field path.
-	monitor := serviceMonitor("mixed",
+	monitor := serviceMonitor("odh-model-controller-metrics-monitor",
 		"prometheus.example.com",
 		"metrics.redhat-ods-applications.svc",
 	)
-	other := serviceMonitor("not-a-monitor", "metrics.odh-model-controller-system.svc")
+	other := serviceMonitor("model-serving-api-metrics", "metrics.odh-model-controller-system.svc")
 	other.SetKind("PodMonitor")
 	resources := []unstructured.Unstructured{monitor, other}
 
@@ -106,6 +106,22 @@ func TestRetargetServiceMonitorServerNames_LeavesUnrelatedValuesAlone(t *testing
 		"metrics.redhat-ods-applications.svc",
 	}))
 	g.Expect(serverNames(t, resources[1])).To(ConsistOf("metrics.odh-model-controller-system.svc"))
+}
+
+func TestRetargetServiceMonitorServerNames_OnlyManagedMonitors(t *testing.T) {
+	g := NewWithT(t)
+	// A monitor this module does not ship may point at a Service in another
+	// namespace deliberately, so its serverName is none of our business.
+	foreign := serviceMonitor("third-party-metrics", "exporter.some-other-namespace.svc")
+	managed := serviceMonitor("model-serving-api-metrics", "model-serving-api.opendatahub.svc")
+	resources := []unstructured.Unstructured{foreign, managed}
+
+	retargeted, err := retargetServiceMonitorServerNames(resources, "redhat-ods-applications")
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(retargeted).To(Equal(1))
+	g.Expect(serverNames(t, resources[0])).To(ConsistOf("exporter.some-other-namespace.svc"))
+	g.Expect(serverNames(t, resources[1])).To(ConsistOf("model-serving-api.redhat-ods-applications.svc"))
 }
 
 func TestRetargetServiceDNSName_OnlyClusterLocalServiceNames(t *testing.T) {
@@ -145,14 +161,14 @@ func TestRetargetServiceMonitorServerNames_NoEndpointsOrNoNamespace(t *testing.T
 	bare := unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "monitoring.coreos.com/v1",
 		"kind":       "ServiceMonitor",
-		"metadata":   map[string]interface{}{"name": "bare"},
+		"metadata":   map[string]interface{}{"name": "odh-model-controller-metrics-monitor"},
 	}}
 
 	retargeted, err := retargetServiceMonitorServerNames([]unstructured.Unstructured{bare}, "redhat-ods-applications")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(retargeted).To(Equal(0))
 
-	resources := []unstructured.Unstructured{serviceMonitor("m", "metrics.odh-model-controller-system.svc")}
+	resources := []unstructured.Unstructured{serviceMonitor("odh-model-controller-metrics-monitor", "metrics.odh-model-controller-system.svc")}
 	retargeted, err = retargetServiceMonitorServerNames(resources, "")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(retargeted).To(Equal(0))
