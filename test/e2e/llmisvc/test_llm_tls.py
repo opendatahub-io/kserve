@@ -359,10 +359,27 @@ def _verify_tls_resources(service_name, namespace, tls_enabled):
             f"Workload service appProtocol should be 'https' when TLS enabled, got '{port.app_protocol}'"
         )
     else:
-        assert len(dest_rules) == 0, (
-            f"Expected no DestinationRules when TLS is disabled, but found {len(dest_rules)}: "
-            f"{[dr['metadata']['name'] for dr in dest_rules]}"
+        # The scheduler DestinationRule carries outlier detection for the ext_proc
+        # cluster, unrelated to TLS origination, so on an Istio gateway it is kept
+        # even when TLS is disabled — with its TLS settings omitted. On a non-Istio
+        # gateway the controller deletes it too. Workload and shadow DestinationRules
+        # exist only for TLS origination and are always removed.
+        scheduler_rule = f"{service_name}-kserve-scheduler"
+        dr_names = [dr["metadata"]["name"] for dr in dest_rules]
+        assert set(dr_names) <= {scheduler_rule}, (
+            f"Unexpected DestinationRules when TLS is disabled (only the scheduler "
+            f"rule may remain): {dr_names}"
         )
+        for dr in dest_rules:
+            traffic_policy = dr.get("spec", {}).get("trafficPolicy", {})
+            assert traffic_policy.get("outlierDetection"), (
+                f"Expected outlier detection on {dr['metadata']['name']} when TLS is "
+                f"disabled, got trafficPolicy={traffic_policy}"
+            )
+            assert "tls" not in traffic_policy, (
+                f"Expected no TLS settings on {dr['metadata']['name']} when TLS is "
+                f"disabled, got trafficPolicy={traffic_policy}"
+            )
 
         # Cert secret may or may not exist (Option 2: kept from previous TLS=on state).
         # We only verify it is NOT actively reconciled by checking DestinationRules and ports.
