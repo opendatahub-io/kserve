@@ -23,7 +23,7 @@ var managedServerNameMonitors = map[string]struct{}{
 //
 // retargetServiceMonitorServerNames rewrites the namespace segment of the
 // managed ServiceMonitors' tlsConfig.serverName to applicationsNS, and reports
-// how many endpoints it changed.
+// the endpoints it changed, each as "<monitor> endpoints[<i>]: <old> -> <new>".
 //
 // The component manifests resolve serverName with a kustomize `replacements`
 // block that copies the metrics Service's namespace into the string, so the
@@ -38,12 +38,12 @@ var managedServerNameMonitors = map[string]struct{}{
 //
 // Within those monitors, only cluster-local Service DNS names are rewritten;
 // see retargetServiceDNSName.
-func retargetServiceMonitorServerNames(resources []unstructured.Unstructured, applicationsNS string) (int, error) {
+func retargetServiceMonitorServerNames(resources []unstructured.Unstructured, applicationsNS string) ([]string, error) {
 	if applicationsNS == "" {
-		return 0, nil
+		return nil, nil
 	}
 
-	retargeted := 0
+	var retargeted []string
 	for i := range resources {
 		if resources[i].GroupVersionKind().GroupKind() != serviceMonitorGK {
 			continue
@@ -83,7 +83,8 @@ func retargetServiceMonitorServerNames(resources []unstructured.Unstructured, ap
 				return retargeted, fmt.Errorf("setting serverName of ServiceMonitor %s: %w", name, err)
 			}
 			changed = true
-			retargeted++
+			retargeted = append(retargeted,
+				fmt.Sprintf("%s endpoints[%d]: %s -> %s", name, j, current, wanted))
 		}
 
 		if !changed {

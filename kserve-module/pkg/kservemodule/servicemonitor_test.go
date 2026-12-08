@@ -59,11 +59,19 @@ func TestRetargetServiceMonitorServerNames_RewritesNamespaceSegment(t *testing.T
 	retargeted, err := retargetServiceMonitorServerNames(resources, "redhat-ods-applications")
 
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(retargeted).To(Equal(2))
 	g.Expect(serverNames(t, resources[0])).To(ConsistOf(
 		"odh-model-controller-metrics-service.redhat-ods-applications.svc"))
 	g.Expect(serverNames(t, resources[1])).To(ConsistOf(
 		"model-serving-api.redhat-ods-applications.svc"))
+	// The report names each endpoint and both sides of the change, so the log
+	// line says what moved rather than just how much.
+	g.Expect(retargeted).To(ConsistOf(
+		"odh-model-controller-metrics-monitor endpoints[0]: "+
+			"odh-model-controller-metrics-service.odh-model-controller-system.svc -> "+
+			"odh-model-controller-metrics-service.redhat-ods-applications.svc",
+		"model-serving-api-metrics endpoints[0]: "+
+			"model-serving-api.opendatahub.svc -> model-serving-api.redhat-ods-applications.svc",
+	))
 }
 
 func TestRetargetServiceMonitorServerNames_HandlesEveryEndpoint(t *testing.T) {
@@ -77,7 +85,7 @@ func TestRetargetServiceMonitorServerNames_HandlesEveryEndpoint(t *testing.T) {
 	retargeted, err := retargetServiceMonitorServerNames(resources, "redhat-ods-applications")
 
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(retargeted).To(Equal(2))
+	g.Expect(retargeted).To(HaveLen(2))
 	g.Expect(serverNames(t, resources[0])).To(Equal([]string{
 		"metrics.redhat-ods-applications.svc",
 		"metrics.redhat-ods-applications.svc.cluster.local",
@@ -100,7 +108,7 @@ func TestRetargetServiceMonitorServerNames_LeavesUnrelatedValuesAlone(t *testing
 	retargeted, err := retargetServiceMonitorServerNames(resources, "redhat-ods-applications")
 
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(retargeted).To(Equal(0))
+	g.Expect(retargeted).To(BeEmpty())
 	g.Expect(serverNames(t, resources[0])).To(Equal([]string{
 		"prometheus.example.com",
 		"metrics.redhat-ods-applications.svc",
@@ -119,7 +127,7 @@ func TestRetargetServiceMonitorServerNames_OnlyManagedMonitors(t *testing.T) {
 	retargeted, err := retargetServiceMonitorServerNames(resources, "redhat-ods-applications")
 
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(retargeted).To(Equal(1))
+	g.Expect(retargeted).To(HaveLen(1))
 	g.Expect(serverNames(t, resources[0])).To(ConsistOf("exporter.some-other-namespace.svc"))
 	g.Expect(serverNames(t, resources[1])).To(ConsistOf("model-serving-api.redhat-ods-applications.svc"))
 }
@@ -166,12 +174,12 @@ func TestRetargetServiceMonitorServerNames_NoEndpointsOrNoNamespace(t *testing.T
 
 	retargeted, err := retargetServiceMonitorServerNames([]unstructured.Unstructured{bare}, "redhat-ods-applications")
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(retargeted).To(Equal(0))
+	g.Expect(retargeted).To(BeEmpty())
 
 	resources := []unstructured.Unstructured{serviceMonitor("odh-model-controller-metrics-monitor", "metrics.odh-model-controller-system.svc")}
 	retargeted, err = retargetServiceMonitorServerNames(resources, "")
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(retargeted).To(Equal(0))
+	g.Expect(retargeted).To(BeEmpty())
 	g.Expect(serverNames(t, resources[0])).To(ConsistOf("metrics.odh-model-controller-system.svc"))
 }
 
