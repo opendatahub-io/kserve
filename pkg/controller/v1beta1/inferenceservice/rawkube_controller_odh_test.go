@@ -1305,20 +1305,32 @@ var _ = Describe("v1beta1 inference service controller", func() {
 	})
 	Context("When updating ISVC envs", func() {
 		It("Should reconcile the deployment if isvc envs are updated", func() {
-			defaultEnvs := []corev1.EnvVar{
+			newEnvs := []corev1.EnvVar{
 				{
+					Name:  "newEnv1",
+					Value: "newValue1",
+				},
+				{
+					Name:  "newEnv2",
+					Value: "delete",
+				},
+			}
+
+			defaultEnvs := make([]corev1.EnvVar, 0, 3+len(newEnvs))
+			defaultEnvs = append(defaultEnvs,
+				corev1.EnvVar{
 					Name:  "env1",
 					Value: "val1",
 				},
-				{
+				corev1.EnvVar{
 					Name:  "env2",
 					Value: "val2",
 				},
-				{
+				corev1.EnvVar{
 					Name:  "env3",
 					Value: "val3",
 				},
-			}
+			)
 
 			// Create configmap
 			configMap := createInferenceServiceConfigMap(configs)
@@ -1379,17 +1391,6 @@ var _ = Describe("v1beta1 inference service controller", func() {
 			Expect(deployed1.Spec.Template.Spec.Containers[0].Env).To(ContainElements(defaultEnvs))
 
 			// Now, update the isvc with new env
-			newEnvs := []corev1.EnvVar{
-				{
-					Name:  "newEnv1",
-					Value: "newValue1",
-				},
-				{
-					Name:  "newEnv2",
-					Value: "delete",
-				},
-			}
-
 			// Update the isvc to add new envs
 			fmt.Fprintln(GinkgoWriter, "### Adding new envs")
 			isvcUpdated1 := &v1beta1.InferenceService{}

@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/kserve/kserve/pkg/controller/manageropts"
 	localmodelnodecontroller "github.com/kserve/kserve/pkg/controller/v1alpha1/localmodelnode"
 	kservemetrics "github.com/kserve/kserve/pkg/metrics"
 	"github.com/kserve/kserve/pkg/oteljson"
@@ -155,7 +156,7 @@ func main() {
 		cacheOpts.ByObject[object] = options
 	}
 
-	mgr, err := manager.New(cfg, manager.Options{
+	mgrOpts := manager.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
 		LeaderElection:         options.enableLeaderElection,
@@ -163,7 +164,12 @@ func main() {
 		HealthProbeBindAddress: options.probeAddr,
 		Cache:                  cacheOpts,
 		Client:                 localmodelnodecontroller.NewClientOptions(),
-	})
+	}
+	if err := manageropts.Apply(&mgrOpts, localmodelnodecontroller.PlatformOptions(cfg)...); err != nil {
+		setupLog.Error(err, "unable to apply platform manager options")
+		os.Exit(1)
+	}
+	mgr, err := manager.New(cfg, mgrOpts)
 	if err != nil {
 		setupLog.Error(err, "unable to set up overall controller manager")
 		os.Exit(1)

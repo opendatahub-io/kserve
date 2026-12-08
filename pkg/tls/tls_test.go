@@ -198,7 +198,7 @@ func TestResolve(t *testing.T) {
 			if len(tlsOpts) != 1 {
 				t.Fatalf("Resolve() returned %d TLSOpts, want 1", len(tlsOpts))
 			}
-			cfg := &tls.Config{} //nolint:gosec // intentionally empty to test TLS opts
+			cfg := &tls.Config{}
 			tlsOpts[0](cfg)
 			if cfg.MinVersion != tt.wantMinVersion {
 				t.Errorf("MinVersion = %d, want %d", cfg.MinVersion, tt.wantMinVersion)

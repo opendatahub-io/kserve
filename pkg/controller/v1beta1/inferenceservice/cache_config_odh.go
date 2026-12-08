@@ -20,10 +20,11 @@ package inferenceservice
 
 import (
 	routev1 "github.com/openshift/api/route/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func distroClientCacheBypasses() []client.Object {
-	// ODH reads OpenShift Routes but doesn't register a Route informer.
-	return []client.Object{&routev1.Route{}}
+	// ODH reads OpenShift Routes and RoleBindings without registering informers.
+	return []client.Object{&routev1.Route{}, &rbacv1.RoleBinding{}}
 }
