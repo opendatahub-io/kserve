@@ -369,10 +369,11 @@ func (r *KserveModuleReconciler) reconcile(ctx context.Context, kserve *platform
 					componentErrors[comp.name] = err
 					continue
 				}
-				allResources = append(allResources, resources...)
 				if comp.name == ModelCacheComponentName && len(resources) > 0 {
 					modelCacheResources = resources
 					modelCacheRendered = true
+				} else {
+					allResources = append(allResources, resources...)
 				}
 				continue
 			}
@@ -393,10 +394,11 @@ func (r *KserveModuleReconciler) reconcile(ctx context.Context, kserve *platform
 			componentErrors[comp.name] = err
 			continue
 		}
-		allResources = append(allResources, resources...)
 		if comp.name == ModelCacheComponentName && len(resources) > 0 {
 			modelCacheResources = resources
 			modelCacheRendered = true
+		} else {
+			allResources = append(allResources, resources...)
 		}
 	}
 
@@ -408,7 +410,12 @@ func (r *KserveModuleReconciler) reconcile(ctx context.Context, kserve *platform
 			return map[string]error{ModelCacheComponentName: fmt.Errorf("preparing ModelCache namespace cutover: %w", err)}
 		}
 		if err := r.prepareModelCacheResize(ctx, kserve); err != nil {
-			return map[string]error{ModelCacheComponentName: fmt.Errorf("preparing ModelCache capacity change: %w", err)}
+			// Keep other components reconciling without recreating resources
+			// that resize is deliberately tearing down. Return the error below
+			// so provisioning status and retries still reflect the resize.
+			componentErrors[ModelCacheComponentName] = fmt.Errorf("preparing ModelCache capacity change: %w", err)
+		} else {
+			allResources = append(allResources, modelCacheResources...)
 		}
 	}
 
@@ -418,19 +425,24 @@ func (r *KserveModuleReconciler) reconcile(ctx context.Context, kserve *platform
 		Owner:     kserve,
 		Resources: owned,
 	}); err != nil {
-		return map[string]error{"deploy": fmt.Errorf("applying owned resources: %w", err)}
+		componentErrors["deploy"] = fmt.Errorf("applying owned resources: %w", err)
+		return componentErrors
 	}
 	if len(unowned) > 0 {
 		if err := r.Deployer.Deploy(ctx, deploy.DeployInput{
 			Client:    r.Client,
 			Resources: unowned,
 		}); err != nil {
-			return map[string]error{"deploy": fmt.Errorf("applying unowned resources: %w", err)}
+			componentErrors["deploy"] = fmt.Errorf("applying unowned resources: %w", err)
+			return componentErrors
 		}
 	}
 
-	log.Info("deployed all resources", "owned", len(owned), "unowned", len(unowned))
+	log.Info("deployed prepared resources", "owned", len(owned), "unowned", len(unowned))
 
+	if len(componentErrors) > 0 {
+		return componentErrors
+	}
 	return nil
 }
 

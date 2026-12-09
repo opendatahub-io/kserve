@@ -47,15 +47,24 @@ func TestModelCacheResize(t *testing.T) {
 	}{
 		{"resize", "", corev1.PodRunning},
 		{"agent Pod", "", corev1.PodRunning},
+		{"wrong DaemonSet UID", "unexpected Pod", corev1.PodRunning},
+		{"missing DaemonSet", "unexpected Pod", corev1.PodRunning},
 		{"terminal agent Pod", "", corev1.PodSucceeded},
+		{"Failed agent Pod", "", corev1.PodFailed},
+		{"Succeeded permission Pod", "", corev1.PodSucceeded},
+		{"Failed permission Pod", "", corev1.PodFailed},
 		{"PVC ownership", "unexpected ownership", corev1.PodRunning},
 		{"unexpected Job", "unexpected Job", corev1.PodRunning},
 		{"unowned Pod", "unexpected Pod", corev1.PodRunning},
 		{"orphan permission Pod", "unexpected Pod", corev1.PodRunning},
 		{"wrong Job UID", "unexpected Pod", corev1.PodRunning},
-		{"Succeeded orphan", "unexpected Pod", corev1.PodSucceeded},
-		{"Failed orphan", "unexpected Pod", corev1.PodFailed},
+		{"Succeeded orphan", "", corev1.PodSucceeded},
+		{"Failed orphan", "", corev1.PodFailed},
+		{"Pending orphan", "unexpected Pod", corev1.PodPending},
+		{"Unknown orphan", "unexpected Pod", corev1.PodUnknown},
+		{"unset orphan", "unexpected Pod", ""},
 		{"zero size", "greater than zero", corev1.PodRunning},
+		{"negative size", "greater than zero", corev1.PodRunning},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
@@ -66,7 +75,7 @@ func TestModelCacheResize(t *testing.T) {
 			labels := map[string]string{odhLabels.PlatformPartOf: KserveComponentName}
 			storage[0].SetLabels(labels)
 			storage[1].SetLabels(labels)
-			ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: localModelNodeAgentDaemonSetName, Namespace: modelCacheNamespace, Labels: labels}}
+			ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: localModelNodeAgentDaemonSetName, Namespace: modelCacheNamespace, UID: "current-agent", Labels: labels}}
 			controller := true
 			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "a-permission-job", Namespace: modelCacheNamespace, UID: "job",
 				Labels:          map[string]string{"fix-permissions": "true"},
@@ -79,11 +88,16 @@ func TestModelCacheResize(t *testing.T) {
 				Spec: job.Spec.Template.Spec, Status: corev1.PodStatus{Phase: tt.phase}}
 			objects := []client.Object{ds, &storage[0], &storage[1], job, pod}
 			*cr.Spec.ModelCache.CacheSize = resource.MustParse("200Gi")
-			waitForPod := "unexpected Pod"
+			hasJob := true
 			switch tt.name {
-			case "agent Pod", "terminal agent Pod":
+			case "agent Pod", "terminal agent Pod", "Failed agent Pod", "wrong DaemonSet UID", "missing DaemonSet":
 				pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ds, appsv1.SchemeGroupVersion.WithKind("DaemonSet"))}
-				waitForPod = "release shared ModelCache claim"
+				if tt.name == "wrong DaemonSet UID" {
+					pod.OwnerReferences[0].UID = "previous-agent"
+				}
+				if tt.name == "missing DaemonSet" {
+					objects = objects[1:]
+				}
 			case "PVC ownership":
 				storage[1].SetLabels(nil)
 			case "unexpected Job":
@@ -92,20 +106,29 @@ func TestModelCacheResize(t *testing.T) {
 				objects = append(objects, other)
 			case "unowned Pod":
 				pod.OwnerReferences = nil
-			case "orphan permission Pod", "Succeeded orphan", "Failed orphan":
+			case "orphan permission Pod", "Succeeded orphan", "Failed orphan", "Pending orphan", "Unknown orphan", "unset orphan":
 				objects = append(objects[:3], pod)
+				hasJob = false
 			case "wrong Job UID":
 				job.UID = "different-job"
 			case "zero size":
 				*cr.Spec.ModelCache.CacheSize = resource.MustParse("0")
+			case "negative size":
+				*cr.Spec.ModelCache.CacheSize = resource.MustParse("-1Gi")
 			}
 			r := newReconcilerWithFakeClient(objects...)
 			cli := r.Client.(client.WithWatch)
 			var deleted []string
-			r.Client = interceptor.NewClient(cli, interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-				deleted = append(deleted, obj.GetName())
-				return c.Delete(ctx, obj, opts...)
-			}})
+			r.Client = interceptor.NewClient(cli, interceptor.Funcs{
+				List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+					t.Fatal("consumer discovery must use the direct API reader")
+					return nil
+				},
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					deleted = append(deleted, obj.GetName())
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
 			if tt.blocked != "" {
 				for range 2 {
 					g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring(tt.blocked)))
@@ -115,15 +138,26 @@ func TestModelCacheResize(t *testing.T) {
 			}
 			g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring("node agents")))
 			g.Expect(deleted).To(Equal([]string{ds.Name}))
-			g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring("permission Job")))
-			g.Expect(deleted).To(Equal([]string{ds.Name, job.Name}))
-			g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring(waitForPod)))
-			g.Expect(deleted).To(HaveLen(2))
-			g.Expect(cli.Delete(ctx, pod)).To(Succeed()) // Simulate normal garbage collection.
+			if tt.name == "agent Pod" {
+				g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring("unexpected Pod")))
+				g.Expect(deleted).To(Equal([]string{ds.Name}))
+				g.Expect(cli.Delete(ctx, pod)).To(Succeed()) // Simulate DaemonSet garbage collection.
+			}
+			expected := []string{ds.Name}
+			if hasJob {
+				g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring("permission Job")))
+				expected = append(expected, job.Name)
+				g.Expect(deleted).To(Equal(expected))
+			}
+			if tt.phase != corev1.PodSucceeded && tt.phase != corev1.PodFailed && tt.name != "agent Pod" {
+				g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring("unexpected Pod")))
+				g.Expect(deleted).To(Equal(expected))
+				g.Expect(cli.Delete(ctx, pod)).To(Succeed()) // Simulate normal garbage collection.
+			}
 			for _, name := range []string{modelCachePVCName, modelCachePVName} {
 				g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring("storage " + name)))
 			}
-			g.Expect(deleted).To(Equal([]string{ds.Name, job.Name, modelCachePVCName, modelCachePVName}))
+			g.Expect(deleted).To(Equal(append(expected, modelCachePVCName, modelCachePVName)))
 			g.Expect(r.prepareModelCacheResize(ctx, cr)).To(Succeed())
 		})
 	}

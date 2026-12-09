@@ -75,7 +75,7 @@ func (r *KserveModuleReconciler) prepareModelCacheResize(ctx context.Context, ks
 		return fmt.Errorf("waiting for ModelCache permission Job %s to terminate", job.Name)
 	}
 	for _, pod := range pods.Items {
-		if usesModelCacheClaim(pod.Spec) {
+		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && usesModelCacheClaim(pod.Spec) {
 			return fmt.Errorf("waiting for Pod %s to release shared ModelCache claim", pod.Name)
 		}
 	}
@@ -94,7 +94,7 @@ func (r *KserveModuleReconciler) prepareModelCacheResize(ctx context.Context, ks
 
 func (r *KserveModuleReconciler) modelCacheResizeConsumers(ctx context.Context) (*batchv1.JobList, *corev1.PodList, error) {
 	jobs := &batchv1.JobList{}
-	if err := r.List(ctx, jobs, client.InNamespace(modelCacheNamespace)); err != nil {
+	if err := r.apiReader.List(ctx, jobs, client.InNamespace(modelCacheNamespace)); err != nil {
 		return nil, nil, err
 	}
 	for _, job := range jobs.Items {
@@ -103,19 +103,28 @@ func (r *KserveModuleReconciler) modelCacheResizeConsumers(ctx context.Context) 
 			return nil, nil, fmt.Errorf("unexpected Job %s uses shared ModelCache claim", job.Name)
 		}
 	}
+	ds := &appsv1.DaemonSet{}
+	dsErr := r.apiReader.Get(ctx, client.ObjectKey{Name: localModelNodeAgentDaemonSetName, Namespace: modelCacheNamespace}, ds)
+	if dsErr != nil && !apierrors.IsNotFound(dsErr) {
+		return nil, nil, dsErr
+	}
 	pods := &corev1.PodList{}
-	if err := r.List(ctx, pods, client.InNamespace(modelCacheNamespace)); err != nil {
+	if err := r.apiReader.List(ctx, pods, client.InNamespace(modelCacheNamespace)); err != nil {
 		return nil, nil, err
 	}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
-		managed := hasControllerOwner(pod.OwnerReferences, "apps/v1", "DaemonSet", localModelNodeAgentDaemonSetName, "")
+		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue // Terminal Pods no longer hold the shared claim in use.
+		}
+		// A same-name replacement cannot collect Pods owned by an older agent.
+		managed := dsErr == nil && hasControllerOwner(pod.OwnerReferences, "apps/v1", "DaemonSet", localModelNodeAgentDaemonSetName, ds.UID)
 		for j := range jobs.Items {
 			job := &jobs.Items[j]
 			managed = managed || usesModelCacheClaim(job.Spec.Template.Spec) && metav1.IsControlledBy(pod, job)
 		}
 		if usesModelCacheClaim(pod.Spec) && !managed {
-			// Includes orphaned permission Pods: wait for GC without stopping agents.
+			// Active orphans require cleanup before stopping healthy agents.
 			return nil, nil, fmt.Errorf("unexpected Pod %s uses shared ModelCache claim", pod.Name)
 		}
 	}

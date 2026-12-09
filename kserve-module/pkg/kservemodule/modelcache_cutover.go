@@ -250,7 +250,7 @@ func (r *KserveModuleReconciler) removeOldStaticVolume(ctx context.Context, name
 		return nil
 	}
 	if pv.Spec.ClaimRef != nil && pv.Spec.ClaimRef.Namespace == modelCacheNamespace {
-		if err := r.validateTargetPVC(ctx, modelCachePVCName, modelCachePVName, pv.Spec.ClaimRef); err != nil {
+		if err := r.validateTargetPVC(ctx, modelCachePVCName, modelCachePVName, pv.Spec.ClaimRef); err != nil && !apierrors.IsNotFound(err) {
 			return err
 		}
 		return nil // an interrupted cutover already rebound the target claim
