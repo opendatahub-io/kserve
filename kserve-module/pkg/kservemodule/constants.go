@@ -16,9 +16,14 @@ var (
 		Kind:  "ClusterServingRuntime",
 	}
 
+	serviceMonitorGK = schema.GroupKind{
+		Group: "monitoring.coreos.com",
+		Kind:  "ServiceMonitor",
+	}
+
 	unownedGroupKinds = map[schema.GroupKind]struct{}{
 		llmISVCConfigGVK.GroupKind(): {},
-		clusterServingRuntimeGK:     {},
+		clusterServingRuntimeGK:      {},
 	}
 )
 

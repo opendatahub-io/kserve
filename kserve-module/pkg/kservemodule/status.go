@@ -2,6 +2,7 @@ package kservemodule
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -293,7 +294,7 @@ func (r *KserveModuleReconciler) updateComponentReadiness(ctx context.Context, k
 }
 
 func (r *KserveModuleReconciler) updateStatus(ctx context.Context, kserve *platformv1alpha1.Kserve, condMgr *conditions.Manager) error {
-	r.setReleaseStatus(ctx, kserve)
+	releaseErr := r.setReleaseStatus(ctx, kserve)
 	condMgr.Sort()
 
 	if condMgr.IsHappy() {
@@ -308,7 +309,8 @@ func (r *KserveModuleReconciler) updateStatus(ctx context.Context, kserve *platf
 		kserve.Status.Phase = common.PhaseNotReady
 	}
 
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	// Persist condition changes even when release discovery needs a retry.
+	return errors.Join(releaseErr, retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latest := &platformv1alpha1.Kserve{}
 		if err := r.Get(ctx, types.NamespacedName{Name: kserve.Name}, latest); err != nil {
 			if k8serr.IsNotFound(err) {
@@ -323,10 +325,10 @@ func (r *KserveModuleReconciler) updateStatus(ctx context.Context, kserve *platf
 		}
 		latest.Status = kserve.Status
 		return r.Status().Update(ctx, latest)
-	})
+	}))
 }
 
-func (r *KserveModuleReconciler) setReleaseStatus(ctx context.Context, kserve *platformv1alpha1.Kserve) {
+func (r *KserveModuleReconciler) setReleaseStatus(ctx context.Context, kserve *platformv1alpha1.Kserve) error {
 	// The modelcontroller component_metadata.yaml only lists serving runtime
 	// releases (OVMS, MLServer, Caikit, ...). On XKS those runtimes are not
 	// installed, so exclude them from status.releases.
@@ -338,10 +340,14 @@ func (r *KserveModuleReconciler) setReleaseStatus(ctx context.Context, kserve *p
 	releases, err := loadComponentReleases(r.ManifestsTemplatePath, componentDirs)
 	if err != nil {
 		ctrl.Log.Error(err, "failed to load component releases")
-		return
+		return nil
 	}
 
-	if v := r.getPlatformVersion(ctx); v != "" {
+	v, err := r.getPlatformVersion(ctx)
+	if err != nil {
+		return err
+	}
+	if v != "" {
 		releases = append(releases, common.ComponentRelease{
 			Name:    "platform",
 			Version: v,
@@ -349,4 +355,5 @@ func (r *KserveModuleReconciler) setReleaseStatus(ctx context.Context, kserve *p
 	}
 
 	kserve.SetReleaseStatus(common.ComponentReleaseStatus{Releases: releases})
+	return nil
 }

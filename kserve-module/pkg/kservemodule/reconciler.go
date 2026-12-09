@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	k8serr "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -270,7 +271,12 @@ func (r *KserveModuleReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 
-	r.versionPrefix = r.getVersionPrefix(ctx, kserve)
+	prefix, err := r.getVersionPrefix(ctx, kserve)
+	if err != nil {
+		applyProvisioningCondition(condMgr, map[string]error{"platformConfig": err})
+		return ctrl.Result{}, err
+	}
+	r.versionPrefix = prefix
 	r.expectedPresets = nil
 	r.tracingConfigError = nil
 	r.ocsfAuditLoggingCondition = nil
@@ -511,7 +517,10 @@ func (r *KserveModuleReconciler) applyComponentParams(ctx context.Context,
 
 	if comp.certManagerParams && r.isKubernetes(ctx) {
 		ns := r.getApplicationsNamespace()
-		configData := r.getPlatformConfigData(ctx)
+		configData, err := r.getPlatformConfigData(ctx)
+		if err != nil {
+			return err
+		}
 		certNS := r.getCertManagerNamespace(ctx, configData)
 		if err := applyParams(
 			filepath.Join(manifestDir, comp.dirName(), comp.sourcePathXKS),
@@ -603,33 +612,39 @@ func (r *KserveModuleReconciler) getCertManagerNamespace(ctx context.Context, co
 	return defaultCertManagerNS
 }
 
-func (r *KserveModuleReconciler) getPlatformConfigData(ctx context.Context) map[string]string {
+func (r *KserveModuleReconciler) getPlatformConfigData(ctx context.Context) (map[string]string, error) {
 	cm := &corev1.ConfigMap{}
 	key := types.NamespacedName{Name: platformVersionConfigMap, Namespace: r.getApplicationsNamespace()}
 	if err := r.Get(ctx, key, cm); err != nil {
-		ctrl.LoggerFrom(ctx).V(1).Info("Platform ConfigMap not found",
-			"configmap", key, "error", err)
-		return nil
+		if k8serr.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading platform ConfigMap %s: %w", key, err)
 	}
-	return cm.Data
+	return cm.Data, nil
 }
 
-func (r *KserveModuleReconciler) getPlatformVersion(ctx context.Context) string {
-	return configOrDefault(r.getPlatformConfigData(ctx), platformVersionConfigMapKey, "")
+func (r *KserveModuleReconciler) getPlatformVersion(ctx context.Context) (string, error) {
+	data, err := r.getPlatformConfigData(ctx)
+	return configOrDefault(data, platformVersionConfigMapKey, ""), err
 }
 
-func (r *KserveModuleReconciler) getVersionPrefix(ctx context.Context, kserve *platformv1alpha1.Kserve) string {
-	if v := r.getPlatformVersion(ctx); v != "" {
-		return "v" + strings.ReplaceAll(v, ".", "-")
+func (r *KserveModuleReconciler) getVersionPrefix(ctx context.Context, kserve *platformv1alpha1.Kserve) (string, error) {
+	v, err := r.getPlatformVersion(ctx)
+	if err != nil {
+		return "", err
+	}
+	if v != "" {
+		return "v" + strings.ReplaceAll(v, ".", "-"), nil
 	}
 	// kserve is nil when defaultCleanup renders; the ConfigMap above still gives
 	// the prefix, which cleanup needs to match the deployed preset names.
 	if kserve != nil {
 		if v := kserve.GetAnnotations()["platform.opendatahub.io/version"]; v != "" {
-			return "v" + strings.ReplaceAll(v, ".", "-")
+			return "v" + strings.ReplaceAll(v, ".", "-"), nil
 		}
 	}
-	return "v0-0-0"
+	return "v0-0-0", nil
 }
 
 func (r *KserveModuleReconciler) WorkDir() string {

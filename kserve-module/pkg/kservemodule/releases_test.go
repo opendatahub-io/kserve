@@ -118,7 +118,7 @@ func TestSetReleaseStatus_ExcludesModelControllerOnXKS(t *testing.T) {
 			r.SetClusterType(tc.clusterType)
 
 			kserve := &platformv1alpha1.Kserve{}
-			r.setReleaseStatus(context.Background(), kserve)
+			g.Expect(r.setReleaseStatus(context.Background(), kserve)).To(Succeed())
 
 			releases := kserve.GetReleaseStatus().Releases
 			// KServe (from the kserve component) is always present on both platforms.

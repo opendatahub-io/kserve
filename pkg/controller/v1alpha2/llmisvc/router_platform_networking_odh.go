@@ -23,10 +23,12 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/coreos/go-semver/semver"
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/testing/protocmp"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	istionetworking "istio.io/api/networking/v1alpha3"
 	istioapi "istio.io/client-go/pkg/apis/networking/v1"
@@ -97,7 +99,8 @@ func (r *LLMISVCReconciler) hasIstioGateway(ctx context.Context, routes []*gwapi
 
 // reconcileRouterPlatformNetworking configures Istio DestinationRules so the gateway can communicate with the
 // scheduler and workload pods over TLS using self-signed certificates without injected sidecars.
-// When enableLLMInferenceServiceTLS is false, existing DestinationRules are deleted since TLS origination is not needed.
+// When enableLLMInferenceServiceTLS is false, the workload and shadow DestinationRules are deleted since
+// TLS origination is not needed; the scheduler DestinationRule is kept for its outlier detection.
 func (r *LLMISVCReconciler) reconcileRouterPlatformNetworking(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) error {
 	log.FromContext(ctx).Info("Reconciling Istio Destination Rules")
 
@@ -137,7 +140,11 @@ func (r *LLMISVCReconciler) reconcileRouterPlatformNetworking(ctx context.Contex
 
 func (r *LLMISVCReconciler) reconcileIstioDestinationRules(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, isIstio bool, enableTLS bool) error {
 	shouldDelete := !isIstio || !enableTLS || utils.GetForceStopRuntime(llmSvc)
-	if err := r.reconcileIstioDestinationRuleForScheduler(ctx, llmSvc, shouldDelete); err != nil {
+	// The scheduler DestinationRule carries outlier detection for the ext_proc
+	// cluster, which has nothing to do with TLS origination. Keep it whenever the
+	// gateway is Istio, and omit the TLS settings when TLS is disabled.
+	shouldDeleteScheduler := !isIstio || utils.GetForceStopRuntime(llmSvc)
+	if err := r.reconcileIstioDestinationRuleForScheduler(ctx, llmSvc, shouldDeleteScheduler, enableTLS); err != nil {
 		return fmt.Errorf("failed to reconcile Istio destination rule for scheduler: %w", err)
 	}
 	if err := r.reconcileIstioDestinationRuleForWorkload(ctx, llmSvc, shouldDelete); err != nil {
@@ -174,8 +181,8 @@ func (r *LLMISVCReconciler) reconcileIstioDestinationRuleForWorkload(ctx context
 	return Reconcile(ctx, r, llmSvc, &istioapi.DestinationRule{}, expected, semanticDestinationRuleIsEqual)
 }
 
-func (r *LLMISVCReconciler) reconcileIstioDestinationRuleForScheduler(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, shouldDelete bool) error {
-	expected, err := r.expectedIstioDestinationRuleForScheduler(ctx, llmSvc)
+func (r *LLMISVCReconciler) reconcileIstioDestinationRuleForScheduler(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, shouldDelete bool, enableTLS bool) error {
+	expected, err := r.expectedIstioDestinationRuleForScheduler(ctx, llmSvc, enableTLS)
 	if err != nil {
 		return fmt.Errorf("failed to get expected Istio destination rule for scheduler: %w", err)
 	}
@@ -185,8 +192,14 @@ func (r *LLMISVCReconciler) reconcileIstioDestinationRuleForScheduler(ctx contex
 	return Reconcile(ctx, r, llmSvc, &istioapi.DestinationRule{}, expected, semanticDestinationRuleIsEqual)
 }
 
-func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (*istioapi.DestinationRule, error) {
-	tlsSettings := newIstioTlsSettings(schedulerTlsRotationEnabled(llmSvc), "")
+func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, enableTLS bool) (*istioapi.DestinationRule, error) {
+	// Eject a terminated EPP endpoint across every port. The gateway only sends
+	// ext_proc traffic to the EPP Service, so applying the policy at the top
+	// level (rather than scoping it to a port) is sufficient and keeps the
+	// TLS origination on all ports that we already ship.
+	trafficPolicy := &istionetworking.TrafficPolicy{
+		OutlierDetection: newSchedulerOutlierDetection(true),
+	}
 
 	dr := &istioapi.DestinationRule{
 		ObjectMeta: metav1.ObjectMeta{
@@ -203,32 +216,61 @@ func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context
 			},
 		},
 		Spec: istionetworking.DestinationRule{
-			TrafficPolicy: &istionetworking.TrafficPolicy{
-				Tls: tlsSettings,
-			},
-			ExportTo: []string{"*"},
+			TrafficPolicy: trafficPolicy,
+			ExportTo:      []string{"*"},
 		},
 	}
 
 	if llmSvc.Spec.Router != nil && llmSvc.Spec.Router.Scheduler != nil {
 		name := llmSvc.Spec.Router.EPPServiceName(llmSvc)
+
+		var pool *igwapi.InferencePool
 		if llmSvc.Spec.Router.Scheduler.Pool.HasRef() {
-			pool, err := r.getInferencePool(ctx, llmSvc)
+			var err error
+			pool, err = r.getInferencePool(ctx, llmSvc)
 			if err != nil {
 				return nil, err
 			}
-			if pool != nil && pool.Spec.EndpointPickerRef.Name != "" {
+			if pool != nil && pool.Spec.EndpointPickerRef != nil && pool.Spec.EndpointPickerRef.Name != "" {
 				name = string(pool.Spec.EndpointPickerRef.Name)
 			}
 		}
+
 		hostname := network.GetServiceHostname(name, llmSvc.GetNamespace())
 		dr.Spec.Host = hostname
-		dr.Spec.TrafficPolicy.Tls.Sni = hostname
+		dr.Spec.TrafficPolicy.OutlierDetection = newSchedulerOutlierDetection(schedulerFailOpen(llmSvc, pool))
+		if enableTLS {
+			dr.Spec.TrafficPolicy.Tls = newIstioTlsSettings(schedulerTlsRotationEnabled(llmSvc), hostname)
+		}
 	}
 
 	log.FromContext(ctx).V(2).Info("Expected destination rule for scheduler", "destinationrule", dr)
 
 	return dr, nil
+}
+
+// schedulerFailOpen reports whether the scheduler's InferencePool fails open.
+// For inline pools the value comes from the merged spec; for referenced pools
+// it comes from the pool object, which defaults to FailClose in the CRD. When
+// no pool information is available it matches the kserve-config-llm-scheduler
+// preset (FailOpen).
+func schedulerFailOpen(llmSvc *v1alpha2.LLMInferenceService, pool *igwapi.InferencePool) bool {
+	if llmSvc.Spec.Router == nil || llmSvc.Spec.Router.Scheduler == nil {
+		return true
+	}
+	if pool != nil {
+		// A referenced pool may omit endpointPickerRef; the CRD then defaults to FailClose.
+		if pool.Spec.EndpointPickerRef == nil {
+			return false
+		}
+		return pool.Spec.EndpointPickerRef.FailureMode == igwapi.EndpointPickerFailOpen
+	}
+	if llmSvc.Spec.Router.Scheduler.Pool != nil &&
+		llmSvc.Spec.Router.Scheduler.Pool.Spec != nil &&
+		llmSvc.Spec.Router.Scheduler.Pool.Spec.EndpointPickerRef != nil {
+		return llmSvc.Spec.Router.Scheduler.Pool.Spec.EndpointPickerRef.FailureMode == igwapi.EndpointPickerFailOpen
+	}
+	return true
 }
 
 func (r *LLMISVCReconciler) expectedIstioDestinationRuleForShadowService(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) (*istioapi.DestinationRule, error) {
@@ -357,6 +399,44 @@ func newIstioTlsSettings(rotationEnabled bool, sni string) *istionetworking.Clie
 		settings.CaCertificates = ""
 	}
 	return settings
+}
+
+// newSchedulerOutlierDetection returns the outlier detection policy applied to the
+// scheduler DestinationRule, which configures the cluster carrying the gateway's
+// ext_proc calls to the endpoint picker (EPP).
+//
+// When an EPP pod is terminated abruptly (OOMKill, node failure without drain) it
+// stays in the cluster's endpoint list until kubelet removes it, and Envoy keeps
+// opening ext_proc streams to it. failureModeAllow only applies at stream
+// establishment, so requests whose body has already been forwarded fail with 500
+// (ext_proc_error_gRPC_error_14) for the whole window. Outlier detection removes
+// the dead endpoint from load balancing, which turns that into a fast, local
+// failure the configured failure mode can act on.
+//
+// A dead gRPC endpoint produces no HTTP response, so failures are attributed as
+// local-origin (connection refused/reset) rather than 5xx; the 5xx threshold is a
+// guard for endpoints that do answer, and is deliberately looser so a single bad
+// request cannot eject a healthy EPP.
+//
+// maxEjectionPercent depends on the pool's failure mode: FailOpen pools set 100
+// so that a single-replica EPP is ejected entirely (the gateway then skips the
+// scheduler and routes directly); FailClose pools cap at 50 to avoid ejecting the
+// sole endpoint, which would reject every request for the ejection window — worse
+// than retrying the dead endpoint, which at least recovers immediately when the
+// EPP restarts at the same address.
+func newSchedulerOutlierDetection(failOpen bool) *istionetworking.OutlierDetection {
+	maxEjectionPercent := int32(50)
+	if failOpen {
+		maxEjectionPercent = 100
+	}
+	return &istionetworking.OutlierDetection{
+		Interval:                       durationpb.New(5 * time.Second),
+		BaseEjectionTime:               durationpb.New(10 * time.Second),
+		Consecutive_5XxErrors:          wrapperspb.UInt32(5),
+		ConsecutiveLocalOriginFailures: wrapperspb.UInt32(1),
+		SplitExternalLocalOriginErrors: true,
+		MaxEjectionPercent:             maxEjectionPercent,
+	}
 }
 
 // schedulerTlsRotationEnabled returns true when the scheduler spec indicates cert-rotation support:
