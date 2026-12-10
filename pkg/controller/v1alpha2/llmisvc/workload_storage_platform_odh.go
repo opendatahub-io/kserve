@@ -29,11 +29,11 @@ import (
 	"github.com/kserve/kserve/pkg/utils"
 )
 
-// applyPlatformStorageCABundle gives the storage-initializer of hf:// downloads a CA
-// bundle when it has none: the bundle configured for the storage initializer when
+// customizePlatformStorageInitializer gives the storage-initializer of hf:// downloads
+// a CA bundle when it has none: the bundle configured for the storage initializer when
 // there is one, otherwise the namespace's odh-kserve-custom-ca-bundle. Either way the
 // mount is optional. current is the live storage-initializer, or nil.
-func applyPlatformStorageCABundle(namespace string, current *corev1.Container, podSpec *corev1.PodSpec, initContainer *corev1.Container, storageConfig *kserveTypes.StorageInitializerConfig) {
+func customizePlatformStorageInitializer(namespace string, current *corev1.Container, podSpec *corev1.PodSpec, initContainer *corev1.Container, storageConfig *kserveTypes.StorageInitializerConfig) {
 	if initContainer == nil || !addsCABundle(current, initContainer.Args) {
 		return
 	}
