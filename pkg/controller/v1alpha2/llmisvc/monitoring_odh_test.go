@@ -413,6 +413,43 @@ var _ = Describe("PodMonitor TLS configuration", func() {
 		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
 	})
 
+	It("should set InsecureSkipVerify=false with the gated SSL_REFRESH_ARGS assignment form", func(ctx SpecContext) {
+		svcName := "tls-cfg-ssl-refresh-args-form"
+		testNs := NewTestNamespace(ctx, envTest)
+
+		// Mirrors the launch script after the Rust-frontend template gating
+		// (kserve/kserve#6851): the flag is assigned to a variable instead of
+		// appearing as a bare argument in the launch line. The Python frontend
+		// keeps the assignment, so rotation must still be detected.
+		script := "SSL_REFRESH_ARGS=\"--enable-ssl-refresh\"\n" +
+			"case \"$(printf '%s' \"${VLLM_USE_RUST_FRONTEND:-}\" | tr '[:upper:]' '[:lower:]')\" in\n" +
+			"  y|yes|t|true|on|1)\n" +
+			"    SSL_REFRESH_ARGS=\"\"\n" +
+			"    ;;\n" +
+			"esac\n" +
+			"eval \"exec vllm serve /mnt/models \\\n" +
+			"              ${SSL_REFRESH_ARGS} \\\n"
+
+		llmSvc := LLMInferenceService(svcName,
+			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+			WithModelURI("hf://facebook/opt-125m"),
+			WithTemplate(&corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name:    "main",
+					Command: []string{"/bin/bash", "-c", script},
+				}},
+			}),
+		)
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
+		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
+		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeFalse()))
+		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
+		Expect(tlsCfg.CA.Secret.Name).To(Equal(kmeta.ChildName(svcName, "-kserve-self-signed-certs")))
+	})
+
 	It("should set InsecureSkipVerify=true when Rust frontend is selected even if flag is present", func(ctx SpecContext) {
 		svcName := "tls-cfg-rust-frontend"
 		testNs := NewTestNamespace(ctx, envTest)
