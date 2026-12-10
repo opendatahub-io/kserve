@@ -320,6 +320,28 @@ def test_llm_tls_resources(test_case: TestCase):
             logger.warning(f"Warning: Failed to cleanup service {service_name}: {e}")
 
 
+def _assert_scheduler_connection_pool(dr):
+    """Assert the scheduler DestinationRule bounds a silent EPP endpoint.
+
+    connectTimeout alone does not help once a connection is established, so the
+    HTTP/2 keepalive must survive in the stored object: a control plane that
+    predates the field prunes it, which leaves silent endpoints undetected.
+    """
+    pool = dr.get("spec", {}).get("trafficPolicy", {}).get("connectionPool", {})
+    connect_timeout = pool.get("tcp", {}).get("connectTimeout")
+    assert connect_timeout == "1s", (
+        f"Expected connectionPool.tcp.connectTimeout='1s' on "
+        f"{dr['metadata']['name']}, got connectionPool={pool}"
+    )
+    keepalive = pool.get("http", {}).get("http2KeepAlive", {})
+    assert keepalive.get("interval") == "10s" and keepalive.get("timeout") == "5s", (
+        f"Expected http2KeepAlive interval='10s' timeout='5s' on "
+        f"{dr['metadata']['name']}, got connectionPool={pool}. A missing policy "
+        f"means the control plane pruned the field, so a silent endpoint would "
+        f"never be ejected."
+    )
+
+
 def _verify_tls_resources(service_name, namespace, tls_enabled):
     """Assert TLS resource state matches the enableLLMInferenceServiceTLS flag."""
     label_selector = (
@@ -343,6 +365,15 @@ def _verify_tls_resources(service_name, namespace, tls_enabled):
                 f"DestinationRule {dr['metadata']['name']} should use SIMPLE TLS mode, "
                 f"got: {tls_settings}"
             )
+
+        scheduler_rule = f"{service_name}-kserve-scheduler"
+        scheduler_dr = next(
+            (dr for dr in dest_rules if dr["metadata"]["name"] == scheduler_rule), None
+        )
+        assert scheduler_dr is not None, (
+            f"Expected the scheduler DestinationRule {scheduler_rule} among {dest_rules}"
+        )
+        _assert_scheduler_connection_pool(scheduler_dr)
 
         assert cert_secret is not None, (
             "Expected self-signed cert secret to exist when TLS is enabled"
@@ -380,6 +411,7 @@ def _verify_tls_resources(service_name, namespace, tls_enabled):
                 f"Expected no TLS settings on {dr['metadata']['name']} when TLS is "
                 f"disabled, got trafficPolicy={traffic_policy}"
             )
+            _assert_scheduler_connection_pool(dr)
 
         # Cert secret may or may not exist (Option 2: kept from previous TLS=on state).
         # We only verify it is NOT actively reconciled by checking DestinationRules and ports.
