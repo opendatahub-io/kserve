@@ -413,6 +413,66 @@ var _ = Describe("PodMonitor TLS configuration", func() {
 		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
 	})
 
+	It("should set InsecureSkipVerify=true when Rust frontend is selected even if flag is present", func(ctx SpecContext) {
+		svcName := "tls-cfg-rust-frontend"
+		testNs := NewTestNamespace(ctx, envTest)
+
+		llmSvc := LLMInferenceService(svcName,
+			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+			WithModelURI("hf://facebook/opt-125m"),
+			WithTemplate(&corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name:    "main",
+					Command: []string{"vllm", "--enable-ssl-refresh"},
+					Env: []corev1.EnvVar{{
+						Name:  "VLLM_USE_RUST_FRONTEND",
+						Value: "1",
+					}},
+				}},
+			}),
+		)
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+		// The Rust frontend rejects --enable-ssl-refresh at startup, so the launch
+		// script drops the flag at runtime; rotation must be treated as unavailable
+		// even though the literal flag text is still present in the command.
+		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
+		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
+		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeTrue()))
+		Expect(tlsCfg.CA.Secret).To(BeNil())
+		Expect(tlsCfg.CA.ConfigMap).To(BeNil())
+	})
+
+	It("should keep rotation-enabled config when VLLM_USE_RUST_FRONTEND is explicitly disabled", func(ctx SpecContext) {
+		svcName := "tls-cfg-rust-frontend-off"
+		testNs := NewTestNamespace(ctx, envTest)
+
+		llmSvc := LLMInferenceService(svcName,
+			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+			WithModelURI("hf://facebook/opt-125m"),
+			WithTemplate(&corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name:    "main",
+					Command: []string{"vllm", "--enable-ssl-refresh"},
+					Env: []corev1.EnvVar{{
+						Name:  "VLLM_USE_RUST_FRONTEND",
+						Value: "0",
+					}},
+				}},
+			}),
+		)
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+		// VLLM_USE_RUST_FRONTEND=0 keeps the Python frontend: rotation works.
+		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
+		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
+		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeFalse()))
+		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
+		Expect(tlsCfg.CA.Secret.Name).To(Equal(kmeta.ChildName(svcName, "-kserve-self-signed-certs")))
+	})
+
 	It("should set InsecureSkipVerify=true when sidecar present but no version annotation", func(ctx SpecContext) {
 		svcName := "tls-cfg-sidecar-no-ver"
 		testNs := NewTestNamespace(ctx, envTest)
