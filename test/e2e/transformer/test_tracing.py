@@ -49,6 +49,7 @@ def _make_traced_sklearn_isvc(service_name, namespace):
         metadata=client.V1ObjectMeta(
             name=service_name,
             namespace=namespace,
+            labels={"networking.kserve.io/visibility": "exposed"},
             annotations={
                 "serving.kserve.io/deploymentMode": "Standard",
                 "serving.kserve.io/autoscalerClass": "none",
