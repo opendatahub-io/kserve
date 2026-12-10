@@ -117,6 +117,60 @@ func TestWorkloadDestinationRuleKeepsAllEndpoints(t *testing.T) {
 	if outlierDetection := dr.Spec.GetTrafficPolicy().GetOutlierDetection(); outlierDetection != nil {
 		t.Errorf("workload DestinationRule must not configure outlier detection, got %v", outlierDetection)
 	}
+	if pool := dr.Spec.GetTrafficPolicy().GetConnectionPool(); pool != nil {
+		t.Errorf("workload DestinationRule must not configure the scheduler connection pool, got %v", pool)
+	}
+}
+
+func TestSchedulerDestinationRuleSetsConnectionPoolForSilentEndpoints(t *testing.T) {
+	// A frozen EPP or a partition without a reset never fails a request, so
+	// outlier detection alone cannot see it. Keepalive turns silence into a
+	// connection failure; connectTimeout bounds the reconnect.
+	for _, enableTLS := range []bool{true, false} {
+		dr, err := (&LLMISVCReconciler{}).expectedIstioDestinationRuleForScheduler(t.Context(), newTestSchedulerLLMInferenceService(), enableTLS)
+		if err != nil {
+			t.Fatalf("expectedIstioDestinationRuleForScheduler(TLS=%v) error = %v", enableTLS, err)
+		}
+
+		pool := dr.Spec.GetTrafficPolicy().GetConnectionPool()
+		if pool == nil {
+			t.Fatalf("TLS=%v: scheduler DestinationRule must configure a connection pool", enableTLS)
+		}
+		if got := pool.GetTcp().GetConnectTimeout().AsDuration(); got != time.Second {
+			t.Errorf("TLS=%v: connectTimeout = %v, want 1s", enableTLS, got)
+		}
+
+		keepalive := pool.GetHttp().GetHttp2KeepAlive()
+		if keepalive == nil {
+			t.Fatalf("TLS=%v: http2 keepalive must be configured", enableTLS)
+		}
+		if got := keepalive.GetInterval().AsDuration(); got != 10*time.Second {
+			t.Errorf("TLS=%v: keepalive interval = %v, want 10s", enableTLS, got)
+		}
+		if got := keepalive.GetTimeout().AsDuration(); got != 5*time.Second {
+			t.Errorf("TLS=%v: keepalive timeout = %v, want 5s", enableTLS, got)
+		}
+
+		// One request per connection is what we are avoiding; at 100 req/s with
+		// 5s responses it opens ~500 connections to the single leader EPP.
+		if got := pool.GetHttp().GetMaxRequestsPerConnection(); got != 0 {
+			t.Errorf("TLS=%v: maxRequestsPerConnection = %d, want 0 (unset)", enableTLS, got)
+		}
+	}
+}
+
+func TestSchedulerDestinationRuleConnectionPoolDriftIsReconciled(t *testing.T) {
+	expected, err := (&LLMISVCReconciler{}).expectedIstioDestinationRuleForScheduler(t.Context(), newTestSchedulerLLMInferenceService(), true)
+	if err != nil {
+		t.Fatalf("expectedIstioDestinationRuleForScheduler() error = %v", err)
+	}
+
+	current := expected.DeepCopy()
+	current.Spec.TrafficPolicy.ConnectionPool = nil
+
+	if semanticDestinationRuleIsEqual(expected, current) {
+		t.Fatal("scheduler DestinationRule without the connection pool compared equal to the expected one; reconcile would not restore it")
+	}
 }
 
 func TestSchedulerDestinationRuleOutlierDetectionDriftIsReconciled(t *testing.T) {

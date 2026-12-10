@@ -197,9 +197,7 @@ func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context
 	// ext_proc traffic to the EPP Service, so applying the policy at the top
 	// level (rather than scoping it to a port) is sufficient and keeps the
 	// TLS origination on all ports that we already ship.
-	trafficPolicy := &istionetworking.TrafficPolicy{
-		OutlierDetection: newSchedulerOutlierDetection(true),
-	}
+	trafficPolicy := &istionetworking.TrafficPolicy{}
 
 	dr := &istioapi.DestinationRule{
 		ObjectMeta: metav1.ObjectMeta{
@@ -239,6 +237,7 @@ func (r *LLMISVCReconciler) expectedIstioDestinationRuleForScheduler(ctx context
 		hostname := network.GetServiceHostname(name, llmSvc.GetNamespace())
 		dr.Spec.Host = hostname
 		dr.Spec.TrafficPolicy.OutlierDetection = newSchedulerOutlierDetection(schedulerFailOpen(llmSvc, pool))
+		dr.Spec.TrafficPolicy.ConnectionPool = newSchedulerConnectionPool()
 		if enableTLS {
 			dr.Spec.TrafficPolicy.Tls = newIstioTlsSettings(schedulerTlsRotationEnabled(llmSvc), hostname)
 		}
@@ -436,6 +435,37 @@ func newSchedulerOutlierDetection(failOpen bool) *istionetworking.OutlierDetecti
 		ConsecutiveLocalOriginFailures: wrapperspb.UInt32(1),
 		SplitExternalLocalOriginErrors: true,
 		MaxEjectionPercent:             maxEjectionPercent,
+	}
+}
+
+// newSchedulerConnectionPool bounds how long the gateway can keep talking to an
+// EPP endpoint that has gone silent.
+//
+// Outlier detection only sees endpoints that actively fail. A frozen process or
+// a network partition without a TCP reset leaves established HTTP/2 connections
+// open and quiet: the ext_proc call never errors, so nothing is counted and the
+// endpoint is never ejected. HTTP/2 keepalive pings the connection and closes it
+// when a ping goes unanswered, which turns silence into a connection failure the
+// existing local-origin rule can act on; connectTimeout bounds the reconnect
+// that follows.
+//
+// maxRequestsPerConnection is deliberately left unset. Sending one request per
+// connection detects the same failure, but opens a connection for every
+// concurrent request against the single leader EPP — at 100 req/s with 5s
+// responses that is ~500 connections instead of ~2 — and costs more than it
+// saves. Dataplanes that do not implement http2KeepAlive ignore the field and
+// keep the outlier detection that covers abrupt termination.
+func newSchedulerConnectionPool() *istionetworking.ConnectionPoolSettings {
+	return &istionetworking.ConnectionPoolSettings{
+		Tcp: &istionetworking.ConnectionPoolSettings_TCPSettings{
+			ConnectTimeout: durationpb.New(time.Second),
+		},
+		Http: &istionetworking.ConnectionPoolSettings_HTTPSettings{
+			Http2KeepAlive: &istionetworking.ConnectionPoolSettings_HTTPSettings_ConnectionKeepalive{
+				Interval: durationpb.New(10 * time.Second),
+				Timeout:  durationpb.New(5 * time.Second),
+			},
+		},
 	}
 }
 
