@@ -140,6 +140,22 @@ func TestSchedulerDestinationRuleSetsConnectionPoolForSilentEndpoints(t *testing
 			t.Errorf("TLS=%v: connectTimeout = %v, want 1s", enableTLS, got)
 		}
 
+		// TCP keepalive is what closes a dead node or blackholed route on control
+		// planes that prune http2KeepAlive.
+		tcpKeepalive := pool.GetTcp().GetTcpKeepalive()
+		if tcpKeepalive == nil {
+			t.Fatalf("TLS=%v: TCP keepalive must be configured", enableTLS)
+		}
+		if got := tcpKeepalive.GetProbes(); got != 3 {
+			t.Errorf("TLS=%v: keepalive probes = %d, want 3", enableTLS, got)
+		}
+		if got := tcpKeepalive.GetTime().AsDuration(); got != 10*time.Second {
+			t.Errorf("TLS=%v: keepalive time = %v, want 10s", enableTLS, got)
+		}
+		if got := tcpKeepalive.GetInterval().AsDuration(); got != 5*time.Second {
+			t.Errorf("TLS=%v: keepalive interval = %v, want 5s", enableTLS, got)
+		}
+
 		keepalive := pool.GetHttp().GetHttp2KeepAlive()
 		if keepalive == nil {
 			t.Fatalf("TLS=%v: http2 keepalive must be configured", enableTLS)

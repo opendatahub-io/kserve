@@ -442,23 +442,33 @@ func newSchedulerOutlierDetection(failOpen bool) *istionetworking.OutlierDetecti
 // EPP endpoint that has gone silent.
 //
 // Outlier detection only sees endpoints that actively fail. A frozen process or
-// a network partition without a TCP reset leaves established HTTP/2 connections
-// open and quiet: the ext_proc call never errors, so nothing is counted and the
-// endpoint is never ejected. HTTP/2 keepalive pings the connection and closes it
-// when a ping goes unanswered, which turns silence into a connection failure the
-// existing local-origin rule can act on; connectTimeout bounds the reconnect
-// that follows.
+// a node that stops answering without a TCP reset leaves established HTTP/2
+// connections open and quiet: the ext_proc call never errors, so nothing is
+// counted and the endpoint is never ejected. Two keepalives turn silence into a
+// connection failure the existing local-origin rule can act on:
+//
+//   - TCP keepalive probes the socket, so a dead node or a blackholed route
+//     closes the connection after ~25s. Every supported dataplane applies it.
+//   - HTTP/2 keepalive pings the connection, so it also catches a live kernel
+//     with a frozen process. The field exists only on newer control planes;
+//     older ones prune it and keep the TCP keepalive.
+//
+// connectTimeout bounds the reconnect that follows either failure.
 //
 // maxRequestsPerConnection is deliberately left unset. Sending one request per
 // connection detects the same failure, but opens a connection for every
 // concurrent request against the single leader EPP — at 100 req/s with 5s
 // responses that is ~500 connections instead of ~2 — and costs more than it
-// saves. Dataplanes that do not implement http2KeepAlive ignore the field and
-// keep the outlier detection that covers abrupt termination.
+// saves.
 func newSchedulerConnectionPool() *istionetworking.ConnectionPoolSettings {
 	return &istionetworking.ConnectionPoolSettings{
 		Tcp: &istionetworking.ConnectionPoolSettings_TCPSettings{
 			ConnectTimeout: durationpb.New(time.Second),
+			TcpKeepalive: &istionetworking.ConnectionPoolSettings_TCPSettings_TcpKeepalive{
+				Probes:   3,
+				Time:     durationpb.New(10 * time.Second),
+				Interval: durationpb.New(5 * time.Second),
+			},
 		},
 		Http: &istionetworking.ConnectionPoolSettings_HTTPSettings{
 			Http2KeepAlive: &istionetworking.ConnectionPoolSettings_HTTPSettings_ConnectionKeepalive{
