@@ -833,8 +833,6 @@ var _ = Describe("KserveModule Reconciler", func() {
 		})
 
 		It("does not include console dashboard resources when explicitly disabled", func(ctx SpecContext) {
-			callsBefore := len(mockDeployer().GetCalls())
-
 			err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 				if err := testEnv.Client.Get(ctx, client.ObjectKeyFromObject(cr), cr); err != nil {
 					return err
@@ -843,6 +841,14 @@ var _ = Describe("KserveModule Reconciler", func() {
 				return testEnv.Client.Update(ctx, cr)
 			})
 			Expect(err).NotTo(HaveOccurred())
+
+			// Exclude calls from an older reconcile still in flight at the update.
+			Eventually(func(g Gomega) {
+				g.Expect(testEnv.Client.Get(ctx, client.ObjectKeyFromObject(cr), cr)).To(Succeed())
+				g.Expect(cr.Status.ObservedGeneration).To(Equal(cr.Generation))
+			}).WithContext(ctx).Should(Succeed())
+			callsBefore := len(mockDeployer().GetCalls())
+			triggerReconcile(ctx, cr, "console-dashboards-disabled")
 
 			Eventually(func(g Gomega) {
 				calls := mockDeployer().GetCalls()
@@ -1137,4 +1143,111 @@ func releaseModelExpressServer(ctx SpecContext, mxs *unstructured.Unstructured) 
 	})
 	Expect(client.IgnoreNotFound(err)).To(Succeed())
 	deleteAndWaitGone(ctx, mxs)
+}
+
+var _ = Describe("ConfigMap and Secret metadata cache", func() {
+	DescribeTable("reads full payloads outside operand namespaces", func(ctx SpecContext, obj, live client.Object) {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "payload-read-"}}
+		Expect(testEnv.Client.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { Expect(testEnv.Client.Delete(ctx, ns)).To(Succeed()) })
+		obj.SetNamespace(ns.Name)
+		obj.SetGenerateName("payload-probe-")
+		Expect(testEnv.Client.Create(ctx, obj)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { Expect(testEnv.Client.Delete(ctx, obj)).To(Succeed()) })
+		Expect(testEnv.Reconciler.Get(ctx, client.ObjectKeyFromObject(obj), live)).To(Succeed())
+		Expect(live).To(Equal(obj))
+	},
+		Entry("ConfigMaps", &corev1.ConfigMap{Data: map[string]string{"probe": "payload"}}, &corev1.ConfigMap{}),
+		Entry("Secrets", &corev1.Secret{Data: map[string][]byte{"probe": []byte("payload")}}, &corev1.Secret{}),
+	)
+
+	DescribeTable("self-heals owned objects after data edits, metadata removal and deletion", func(ctx SpecContext, kind, name, field string) {
+		testEnv.Reconciler.Deployer = kservemodule.NewDeployer()
+		cr := readyCacheWatchCR(ctx)
+		obj := &unstructured.Unstructured{}
+		obj.SetAPIVersion("v1")
+		obj.SetKind(kind)
+		key := client.ObjectKey{Namespace: "opendatahub", Name: name}
+		Expect(testEnv.Client.Get(ctx, key, obj)).To(Succeed())
+		Expect(metav1.IsControlledBy(obj, cr)).To(BeTrue())
+		original := obj.DeepCopy()
+		for _, change := range []string{"data", "labels", "owners", "delete"} {
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				if err := testEnv.Client.Get(ctx, key, obj); err != nil {
+					return err
+				}
+				switch change {
+				case "data":
+					value := "e30="
+					if kind == "ConfigMap" {
+						value = `{"cacheProbe":true}`
+					}
+					Expect(unstructured.SetNestedField(obj.Object, value, "data", field)).To(Succeed())
+				case "labels":
+					obj.SetLabels(nil)
+				case "owners":
+					obj.SetOwnerReferences(nil)
+				case "delete":
+					return testEnv.Client.Delete(ctx, obj)
+				}
+				return testEnv.Client.Update(ctx, obj)
+			})).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(testEnv.Client.Get(ctx, key, obj)).To(Succeed())
+				g.Expect(obj.Object["data"]).To(Equal(original.Object["data"]))
+				g.Expect(obj.GetLabels()).To(Equal(original.GetLabels()))
+				g.Expect(obj.GetOwnerReferences()).To(Equal(original.GetOwnerReferences()))
+			}).WithContext(ctx).WithTimeout(5*time.Second).Should(Succeed(), change)
+		}
+	},
+		Entry("ConfigMaps", "ConfigMap", "inferenceservice-config", "ingress"),
+		Entry("Secrets", "Secret", "kserve-webhook-server-secret", "value"),
+	)
+
+	It("observes unlabelled external platform config data updates and delete/recreate", func(ctx SpecContext) {
+		testEnv.Reconciler.Deployer = kservemodule.NewDeployer()
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "odh-kserve-config", Namespace: "opendatahub"}, Data: map[string]string{"platformVersion": "9.1.0"}}
+		Expect(testEnv.Client.Create(ctx, cm)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { Expect(client.IgnoreNotFound(testEnv.Client.Delete(ctx, cm))).To(Succeed()) })
+		readyCacheWatchCR(ctx, fixture.WithAnnotation("platform.opendatahub.io/version", "9.4.0"))
+		for _, version := range []string{"9.2.0", "", "9.3.0"} {
+			prefix := map[string]string{"9.2.0": "v9-2-0", "": "v9-4-0", "9.3.0": "v9-3-0"}[version]
+			csr := &unstructured.Unstructured{}
+			csr.SetAPIVersion("serving.kserve.io/v1alpha1")
+			csr.SetKind("ClusterServingRuntime")
+			key := client.ObjectKey{Name: prefix + "-csr-kserve-vllm-cuda"}
+			Expect(k8serr.IsNotFound(testEnv.Client.Get(ctx, key, csr))).To(BeTrue())
+			switch version {
+			case "":
+				Expect(testEnv.Client.Delete(ctx, cm)).To(Succeed())
+			case "9.3.0":
+				cm = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: cm.Name, Namespace: cm.Namespace}, Data: map[string]string{"platformVersion": version}}
+				Expect(testEnv.Client.Create(ctx, cm)).To(Succeed())
+			default:
+				cm.Data["platformVersion"] = version
+				Expect(testEnv.Client.Update(ctx, cm)).To(Succeed())
+			}
+			Eventually(func() error {
+				return testEnv.Client.Get(ctx, key, csr)
+			}).WithContext(ctx).WithTimeout(5 * time.Second).Should(Succeed())
+			Expect(cm.Labels).To(BeEmpty())
+			Expect(cm.OwnerReferences).To(BeEmpty())
+		}
+	})
+})
+
+func readyCacheWatchCR(ctx SpecContext, opts ...fixture.KserveOption) *platformv1alpha1.Kserve {
+	for _, name := range []string{"kserve-controller-manager", "llmisvc-controller-manager", "odh-model-controller", "model-serving-api"} {
+		createReadyDeployment(ctx, name, "opendatahub")
+	}
+	cr := fixture.KserveCR(opts...)
+	// Dashboard tests can leave their namespace terminating in envtest.
+	cr.Spec.EnableLLMInferenceServiceConsoleDashboards = ptr.To(false)
+	Expect(testEnv.Client.Create(ctx, cr)).To(Succeed())
+	DeferCleanup(func(ctx SpecContext) { deleteAndWaitGone(ctx, cr) })
+	Eventually(func(g Gomega) {
+		g.Expect(testEnv.Client.Get(ctx, client.ObjectKeyFromObject(cr), cr)).To(Succeed())
+		g.Expect(cr.Status.Phase).To(Equal(common.PhaseReady))
+	}).WithContext(ctx).Should(Succeed())
+	return cr
 }

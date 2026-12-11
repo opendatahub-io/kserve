@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	. "github.com/onsi/gomega"
+	"github.com/opendatahub-io/odh-platform-utilities/api/common"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -207,7 +209,7 @@ func TestModelCacheCutoverPreservesKServeLeaderElectionRole(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-ns"}}, sharedRole, oldRole,
 	).Build()
-	r := &KserveModuleReconciler{Client: cli, Scheme: scheme, applicationsNamespace: "test-ns"}
+	r := &KserveModuleReconciler{Client: cli, apiReader: cli, Scheme: scheme, applicationsNamespace: "test-ns"}
 	rendered := make([]unstructured.Unstructured, 0, 2)
 	for _, name := range []string{sharedRole.Name, oldRole.Name} {
 		res := unstructured.Unstructured{}
@@ -266,6 +268,7 @@ func TestModelCacheCutoverIgnoresUnavailableCertificateAPI(t *testing.T) {
 		Build()
 	r := &KserveModuleReconciler{
 		Client:                cli,
+		apiReader:             cli,
 		Scheme:                scheme,
 		applicationsNamespace: "test-ns",
 	}
@@ -294,13 +297,51 @@ func TestModelCacheCutoverPreservesAmbiguousStaticPV(t *testing.T) {
 	}
 }
 
+func TestModelCacheCutoverListsPodsThroughAPIReader(t *testing.T) {
+	ctx := context.Background()
+	target := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "old-pod", Namespace: "test-ns"},
+		Spec: corev1.PodSpec{ServiceAccountName: "kserve-localmodelnode-agent"},
+	}
+	elsewhere := target.DeepCopy()
+	elsewhere.Namespace = modelCacheNamespace
+	r := newReconcilerWithFakeClient(target, elsewhere)
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			t.Fatal("cutover must not list Pods through the cached client")
+			return nil
+		},
+	})
+
+	if err := r.waitForOldModelCachePods(ctx, "test-ns"); err == nil || err.Error() != "waiting for old ModelCache Pod test-ns/old-pod to terminate" {
+		t.Fatalf("expected to wait for old Pod termination, got %v", err)
+	}
+	if err := r.Delete(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.waitForOldModelCachePods(ctx, "test-ns"); err != nil {
+		t.Fatalf("Pod in another namespace blocked cutover: %v", err)
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(elsewhere), elsewhere); err != nil {
+		t.Fatalf("Pod in another namespace was removed: %v", err)
+	}
+}
+
 func TestModelCacheCutoverDeletesOnlyLocalModelNodeJobs(t *testing.T) {
 	oldJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "iris-worker-1", Namespace: "test-ns",
 		Labels:          map[string]string{"model": "iris", "node": "worker-1"},
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: "serving.kserve.io/v1alpha1", Kind: "LocalModelNode", Name: "worker-1", UID: types.UID("node-uid"), Controller: ptr.To(true)}}}}
 	sharedPVCJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "shared-import", Namespace: "test-ns",
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: "serving.kserve.io/v1alpha1", Kind: "LocalModelNamespaceCache", Name: "iris", Controller: ptr.To(true)}}}}
-	r := newReconcilerWithFakeClient(oldJob, sharedPVCJob)
+	elsewhere := oldJob.DeepCopy()
+	elsewhere.Namespace = modelCacheNamespace
+	r := newReconcilerWithFakeClient(oldJob, sharedPVCJob, elsewhere)
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			t.Fatal("cutover must not list Jobs through the cached client")
+			return nil
+		},
+	})
 	if err := r.removeOldModelCacheJobs(context.Background(), "test-ns"); err == nil {
 		t.Fatal("expected to wait for old node Job termination")
 	}
@@ -312,6 +353,9 @@ func TestModelCacheCutoverDeletesOnlyLocalModelNodeJobs(t *testing.T) {
 	}
 	if err := r.Get(context.Background(), client.ObjectKeyFromObject(sharedPVCJob), &batchv1.Job{}); err != nil {
 		t.Fatalf("shared-PVC Job was removed: %v", err)
+	}
+	if err := r.Get(context.Background(), client.ObjectKeyFromObject(elsewhere), elsewhere); err != nil {
+		t.Fatalf("Job in another namespace was removed: %v", err)
 	}
 }
 
@@ -873,6 +917,30 @@ func TestModelCacheCutoverRejectsStaticTargetAnnotationWithOldClaim(t *testing.T
 	}
 	if err := r.Get(context.Background(), client.ObjectKeyFromObject(pvc), &corev1.PersistentVolumeClaim{}); err != nil {
 		t.Fatalf("old static PVC was removed before rejecting target annotation: %v", err)
+	}
+}
+
+func TestModelCacheCutoverResumesResizeWithoutTargetPVC(t *testing.T) {
+	for _, annotation := range []string{"", modelCacheNamespace} {
+		t.Run("claim namespace="+annotation, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := context.Background()
+			cr := testKserveWithModelCache(common.Managed, "100Gi", nil)
+			storage, err := buildModelCacheResources(cr, modelCacheNamespace)
+			g.Expect(err).NotTo(HaveOccurred())
+			pv := &corev1.PersistentVolume{}
+			g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(storage[0].Object, pv)).To(Succeed())
+			pv.Labels = map[string]string{odhLabels.PlatformPartOf: KserveComponentName}
+			pv.Annotations[modelCacheClaimNamespaceAnnotation] = annotation
+			pv.Spec.ClaimRef = &corev1.ObjectReference{Namespace: modelCacheNamespace, Name: modelCachePVCName, UID: "removed-pvc"}
+			r := newReconcilerWithFakeClient(pv)
+			*cr.Spec.ModelCache.CacheSize = resource.MustParse("200Gi")
+			g.Expect(r.removeOldStaticVolume(ctx, "test-ns")).To(Succeed())
+			g.Expect(r.Get(ctx, client.ObjectKeyFromObject(pv), pv)).To(Succeed())
+			g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring("storage " + modelCachePVName)))
+			g.Expect(r.Get(ctx, client.ObjectKeyFromObject(pv), pv)).To(MatchError(apierrors.IsNotFound, "NotFound"))
+			g.Expect(r.prepareModelCacheResize(ctx, cr)).To(Succeed())
+		})
 	}
 }
 
