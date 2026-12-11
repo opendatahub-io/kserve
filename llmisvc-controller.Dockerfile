@@ -22,7 +22,10 @@ COPY cmd/${CMD}/ cmd/${CMD}/
 COPY pkg/    pkg/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=readonly go build -tags "${GOTAGS}" -o manager ./cmd/${CMD}
+    cg=/sys/fs/cgroup; echo "gomaxprocs-trial: start nproc=$(nproc) cap=16 limit=$(cat $cg/memory.max $cg/memory/memory.limit_in_bytes 2>/dev/null | tr '\n' ' ')"; \
+    GOMAXPROCS=16 CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=readonly go build -tags "${GOTAGS}" -o manager ./cmd/${CMD}; rc=$?; \
+    echo "gomaxprocs-trial: end rc=$rc peak=$(cat $cg/memory.peak $cg/memory/memory.max_usage_in_bytes 2>/dev/null | tr '\n' ' ') events=$(cat $cg/memory.events $cg/memory/memory.oom_control 2>/dev/null | tr '\n' ' ')"; \
+    exit $rc
 
 # ---- License stage (parallel with build on BuildKit) ----
 FROM deps AS license

@@ -14,7 +14,10 @@ COPY kserve-module/cmd/kserve-module/ cmd/kserve-module/
 COPY kserve-module/pkg/              pkg/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=readonly go build -a -o manager ./cmd/kserve-module
+    cg=/sys/fs/cgroup; echo "gomaxprocs-trial: start nproc=$(nproc) cap=16 limit=$(cat $cg/memory.max $cg/memory/memory.limit_in_bytes 2>/dev/null | tr '\n' ' ')"; \
+    GOMAXPROCS=16 CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=readonly go build -a -o manager ./cmd/kserve-module; rc=$?; \
+    echo "gomaxprocs-trial: end rc=$rc peak=$(cat $cg/memory.peak $cg/memory/memory.max_usage_in_bytes 2>/dev/null | tr '\n' ' ') events=$(cat $cg/memory.events $cg/memory/memory.oom_control 2>/dev/null | tr '\n' ' ')"; \
+    exit $rc
 
 # Collect kserve + odh-model-controller manifests
 COPY kserve-module/hack/  hack/
