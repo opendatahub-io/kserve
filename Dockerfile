@@ -5,14 +5,12 @@ ENV GOTOOLCHAIN=auto
 USER 0
 ENV PATH="$PATH:/opt/app-root/src/go/bin"
 
-# Run as root during build (final image uses nonroot)
-USER 0
-
 WORKDIR /go/src/github.com/kserve/kserve
 COPY --chown=1001:0 go.mod  go.mod
 COPY --chown=1001:0 go.sum  go.sum
 RUN --mount=type=cache,target=/go/pkg/mod \
-    go mod download
+    # Retry once: the module proxy resets streams mid-download, and go sets no timeout of its own.
+    timeout -v 300 go mod download || timeout -v 300 go mod download
 
 # ---- Build stage (parallel with license on BuildKit) ----
 FROM deps AS builder

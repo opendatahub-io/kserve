@@ -395,7 +395,7 @@ func newIstioTlsSettings(rotationEnabled bool, sni string) *istionetworking.Clie
 		InsecureSkipVerify: &wrapperspb.BoolValue{Value: !rotationEnabled},
 		Sni:                sni,
 	}
-	if settings.GetInsecureSkipVerify().Value {
+	if settings.GetInsecureSkipVerify().GetValue() {
 		settings.CaCertificates = ""
 	}
 	return settings
