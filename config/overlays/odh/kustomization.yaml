@@ -67,6 +67,60 @@ patches:
     kind: Deployment
     name: llmisvc-controller-manager
   path: patches/remove-kserve-controller-runas.yaml
+# Drop the fixed runAsUser the upstream presets set on the vLLM container, so the
+# OpenShift SCC assigns the UID. NOTE: when a new preset pins runAsUser, add it here.
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-template
+  path: patches/remove-llmisvc-preset-runas-template.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-worker-data-parallel
+  path: patches/remove-llmisvc-preset-runas-template.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-decode-template
+  path: patches/remove-llmisvc-preset-runas-template.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-decode-worker-data-parallel
+  path: patches/remove-llmisvc-preset-runas-template.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-decode-worker-data-parallel-multi-port
+  path: patches/remove-llmisvc-preset-runas-template.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-worker-data-parallel
+  path: patches/remove-llmisvc-preset-runas-worker.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-decode-worker-data-parallel
+  path: patches/remove-llmisvc-preset-runas-worker.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-decode-worker-data-parallel-multi-port
+  path: patches/remove-llmisvc-preset-runas-worker.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-prefill-template
+  path: patches/remove-llmisvc-preset-runas-prefill-template.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-prefill-worker-data-parallel
+  path: patches/remove-llmisvc-preset-runas-prefill-template.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-prefill-worker-data-parallel-multi-port
+  path: patches/remove-llmisvc-preset-runas-prefill-template.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-prefill-worker-data-parallel
+  path: patches/remove-llmisvc-preset-runas-prefill-worker.yaml
+- target:
+    kind: LLMInferenceServiceConfig
+    name: kserve-config-llm-prefill-worker-data-parallel-multi-port
+  path: patches/remove-llmisvc-preset-runas-prefill-worker.yaml
 - target:
     kind: ClusterStorageContainer
     name: default

@@ -1,0 +1,9 @@
+# See remove-llmisvc-preset-runas-template.yaml.
+- op: test
+  path: /spec/prefill/worker/containers/0/name
+  value: main
+- op: test
+  path: /spec/prefill/worker/containers/0/securityContext/runAsUser
+  value: 2000
+- op: remove
+  path: /spec/prefill/worker/containers/0/securityContext/runAsUser
