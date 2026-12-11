@@ -10,6 +10,8 @@ COPY kserve-module/go.sum  go.sum
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 
+# go build runs up to GOMAXPROCS compiles at once; lower it on memory-limited builders.
+ARG GOMAXPROCS
 COPY kserve-module/cmd/kserve-module/ cmd/kserve-module/
 COPY kserve-module/pkg/              pkg/
 RUN --mount=type=cache,target=/go/pkg/mod \
