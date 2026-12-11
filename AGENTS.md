@@ -18,6 +18,7 @@ ODH midstream fork of [kserve/kserve](https://github.com/kserve/kserve). Go cont
 | ODH-only RBAC | `distro/controller_rbac_odh.go` (generated via `make manifests-distro`) |
 | Makefile / image names | `Makefile.overrides.mk` |
 | Scheme registration | `pkg/scheme/register_odh.go`, `cmd/manager/main_schemes_odh.go` |
+| Upstream sync conflict policy | `.github/upstream-sync-instructions.md` (canonical) |
 
 **Hook pairs** — upstream calls a hook; `_default.go` no-ops, `_odh.go` implements. Example: `controller_setup_{default,odh}.go` in llmisvc. Only acceptable upstream edit is adding the hook call; use reconciler receiver methods when the hook needs client access.
 
@@ -66,6 +67,17 @@ make test-focus PKG=./pkg/controller/v1alpha2/llmisvc RUN=TestLLMInferenceServic
 - `spec` vs `status` in separate API calls; use `Mark*` helpers from `*_lifecycle.go` (see LLMISVC as reference), not raw condition slice edits
 - Include `observedGeneration` in conditions; composite `Ready` should surface first failing sub-condition
 - ODH networking/permissions changes → companion `*_odh.go` files listed in [architecture.md](docs/architecture.md)
+
+## Code comments
+
+- The code already shows what it does. Comment only what it cannot show: an invariant, a constraint from another component, a workaround with its issue link.
+- Long doc comments drift from the code and nobody rereads them. Write the contract only: what the function does and what a caller must know, in one to three lines.
+- A comment that walks through the branches repeats the code. Delete it.
+- Rejected alternatives, trade-offs and complexity notes are design history and go stale in the code. Put them in the commit message or PR description.
+- A comment that warns against a refactor does not stop it. Write a test that fails on that refactor and drop the comment.
+- A known limitation buried in a paragraph gets missed. Write it in one line and link the issue that tracks it. If no issue does, open one first.
+- A comment that repeats the next line adds nothing. Delete it.
+- Godoc on API types under `pkg/apis/serving/` becomes the CRD schema and the SDK docs. Document the user contract there in full.
 
 ## Pull requests
 

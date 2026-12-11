@@ -26,6 +26,7 @@ import (
 )
 
 func TestBuildODHS3EnvVars(t *testing.T) {
+	httpsEndpoint := "https://" + "objectstore.example.test"
 	scenarios := map[string]struct {
 		annotations map[string]string
 		secret      *map[string][]byte
@@ -34,28 +35,28 @@ func TestBuildODHS3EnvVars(t *testing.T) {
 	}{
 		"ODHS3Endpoint": {
 			annotations: map[string]string{
-				InferenceServiceS3SecretEndpointAnnotation: "s3.aws.com",
+				InferenceServiceS3SecretEndpointAnnotation: "objectstore.example.test",
 			},
 			secret: &map[string][]byte{
-				constants.ODHS3Endpoint: []byte("odh-s3.aws.com"),
+				constants.ODHS3Endpoint: []byte("odh-objectstore.example.test"),
 			},
 			expected: []corev1.EnvVar{
 				{
 					Name:  S3Endpoint,
-					Value: "odh-s3.aws.com",
+					Value: "odh-objectstore.example.test",
 				},
 				{
 					Name:  AWSEndpointUrl,
-					Value: "https://odh-s3.aws.com",
+					Value: "https://odh-objectstore.example.test",
 				},
 			},
 		},
 		"ODHS3EndpointWithHttpsProtocol": {
 			annotations: map[string]string{
-				InferenceServiceS3SecretEndpointAnnotation: "https://s3.aws.com",
+				InferenceServiceS3SecretEndpointAnnotation: httpsEndpoint,
 			},
 			secret: &map[string][]byte{
-				constants.ODHS3Endpoint: []byte("https://odh-s3.aws.com"),
+				constants.ODHS3Endpoint: []byte("https://odh-objectstore.example.test"),
 				S3UseHttps:              []byte("0"),
 				S3VerifySSL:             []byte("1"),
 			},
@@ -66,11 +67,11 @@ func TestBuildODHS3EnvVars(t *testing.T) {
 				},
 				{
 					Name:  S3Endpoint,
-					Value: "odh-s3.aws.com",
+					Value: "odh-objectstore.example.test",
 				},
 				{
 					Name:  AWSEndpointUrl,
-					Value: "https://odh-s3.aws.com",
+					Value: "https://odh-objectstore.example.test",
 				},
 				{
 					Name:  S3VerifySSL,
@@ -80,10 +81,10 @@ func TestBuildODHS3EnvVars(t *testing.T) {
 		},
 		"ODHS3EndpointWithHttpProtocol": {
 			annotations: map[string]string{
-				InferenceServiceS3SecretEndpointAnnotation: "http://s3.aws.com",
+				InferenceServiceS3SecretEndpointAnnotation: "http://objectstore.example.test",
 			},
 			secret: &map[string][]byte{
-				constants.ODHS3Endpoint: []byte("http://odh-s3.aws.com"),
+				constants.ODHS3Endpoint: []byte("http://odh-objectstore.example.test"),
 				S3UseHttps:              []byte("1"),
 				S3VerifySSL:             []byte("0"),
 			},
@@ -94,11 +95,11 @@ func TestBuildODHS3EnvVars(t *testing.T) {
 				},
 				{
 					Name:  S3Endpoint,
-					Value: "odh-s3.aws.com",
+					Value: "odh-objectstore.example.test",
 				},
 				{
 					Name:  AWSEndpointUrl,
-					Value: "http://odh-s3.aws.com",
+					Value: "http://odh-objectstore.example.test",
 				},
 				{
 					Name:  S3VerifySSL,

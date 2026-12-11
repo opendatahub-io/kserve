@@ -39,6 +39,7 @@ var dependencyCRDSuffixes = []string{
 }
 
 var dependencyCRDNames = map[string]bool{
+	"authorinos.operator.authorino.kuadrant.io":  true,
 	"clusterextensions.olm.operatorframework.io": true,
 	"leaderworkersets.operator.openshift.io":     true,
 	"subscriptions.operators.coreos.com":         true,
@@ -147,16 +148,28 @@ func (r *KserveModuleReconciler) buildDynamicWatches() []*dynamicWatch {
 			groupKind: telemetryPolicyGVK.GroupKind(),
 			gvk:       telemetryPolicyGVK,
 			crdName:   telemetryPolicyGVKName,
+			// Status-only changes matter: Ready must follow Accepted and Enforced.
 			predicates: []predicate.Predicate{predicate.Or(
 				predicate.GenerationChangedPredicate{},
 				predicate.LabelChangedPredicate{},
 				predicate.AnnotationChangedPredicate{},
+				predicate.ResourceVersionChangedPredicate{},
 			)},
 			filterFn: func(u *unstructured.Unstructured) bool {
 				return u.GetName() == telemetryPolicyName ||
 					u.GetLabels()[telemetryPolicyComponentLabel] == telemetryPolicyComponentValue
 			},
 		},
+	}
+}
+
+// ConfigureCache keeps ConfigMap and Secret payload reads live.
+// Pair this policy with metadata-only watch registrations.
+func ConfigureCache(opts *ctrl.Options) {
+	// Typed reads must not create a second, full-object informer alongside the
+	// metadata informer. This also covers the startup upgrade runnable's client.
+	opts.Client.Cache = &client.CacheOptions{
+		DisableFor: []client.Object{&corev1.ConfigMap{}, &corev1.Secret{}},
 	}
 }
 
@@ -181,8 +194,8 @@ func (r *KserveModuleReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1alpha1.Kserve{}).
-		Owns(&corev1.ConfigMap{}).
-		Owns(&corev1.Secret{}).
+		Owns(&corev1.ConfigMap{}, builder.OnlyMetadata).
+		Owns(&corev1.Secret{}, builder.OnlyMetadata).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&corev1.PersistentVolume{}).
@@ -201,7 +214,7 @@ func (r *KserveModuleReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(mapToKserve),
 			builder.WithPredicates(r.crdWatchPredicate()),
 		).
-		Watches(&corev1.ConfigMap{},
+		WatchesMetadata(&corev1.ConfigMap{},
 			handler.EnqueueRequestsFromMapFunc(mapToKserve),
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 				return o.GetName() == platformVersionConfigMap &&

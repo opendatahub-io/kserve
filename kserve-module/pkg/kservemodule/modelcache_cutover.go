@@ -115,7 +115,8 @@ func (r *KserveModuleReconciler) deleteOldModelCacheObject(ctx context.Context, 
 
 func (r *KserveModuleReconciler) waitForOldModelCachePods(ctx context.Context, namespace string) error {
 	pods := &corev1.PodList{}
-	if err := r.List(ctx, pods, client.InNamespace(namespace)); err != nil {
+	// These cutover checks must not start a cluster-wide workload informer.
+	if err := r.apiReader.List(ctx, pods, client.InNamespace(namespace)); err != nil {
 		return fmt.Errorf("listing old ModelCache Pods: %w", err)
 	}
 	for i := range pods.Items {
@@ -131,7 +132,8 @@ func (r *KserveModuleReconciler) waitForOldModelCachePods(ctx context.Context, n
 
 func (r *KserveModuleReconciler) removeOldModelCacheJobs(ctx context.Context, namespace string) error {
 	jobs := &batchv1.JobList{}
-	if err := r.List(ctx, jobs, client.InNamespace(namespace)); err != nil {
+	// Read on demand rather than retaining Jobs in a cluster-wide informer.
+	if err := r.apiReader.List(ctx, jobs, client.InNamespace(namespace)); err != nil {
 		return fmt.Errorf("listing old ModelCache Jobs: %w", err)
 	}
 	for i := range jobs.Items {
@@ -237,7 +239,9 @@ func (r *KserveModuleReconciler) removeOldStaticVolume(ctx context.Context, name
 	}
 	if pv.Annotations[modelCacheClaimNamespaceAnnotation] == modelCacheNamespace {
 		if pv.Spec.ClaimRef != nil {
-			if err := r.validateTargetPVC(ctx, modelCachePVCName, modelCachePVName, pv.Spec.ClaimRef); err != nil {
+			// A capacity change may have removed the target claim; the resize
+			// helper handles replacement of this already validated shared PV.
+			if err := r.validateTargetPVC(ctx, modelCachePVCName, modelCachePVName, pv.Spec.ClaimRef); err != nil && !apierrors.IsNotFound(err) {
 				return err
 			}
 		} else if err := r.validateOptionalTargetPVC(ctx, modelCachePVCName, modelCachePVName, "", "", "", true, false); err != nil {
@@ -246,7 +250,7 @@ func (r *KserveModuleReconciler) removeOldStaticVolume(ctx context.Context, name
 		return nil
 	}
 	if pv.Spec.ClaimRef != nil && pv.Spec.ClaimRef.Namespace == modelCacheNamespace {
-		if err := r.validateTargetPVC(ctx, modelCachePVCName, modelCachePVName, pv.Spec.ClaimRef); err != nil {
+		if err := r.validateTargetPVC(ctx, modelCachePVCName, modelCachePVName, pv.Spec.ClaimRef); err != nil && !apierrors.IsNotFound(err) {
 			return err
 		}
 		return nil // an interrupted cutover already rebound the target claim

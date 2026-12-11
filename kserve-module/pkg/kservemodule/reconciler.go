@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	k8serr "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -257,6 +258,9 @@ func (r *KserveModuleReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			retErr = err
 		}
 	}()
+	capabilities := r.auditLoggingCRDCapabilities(ctx)
+	applyAuditLoggingCapabilityConditions(condMgr, kserve, capabilities)
+	auditLoggingRetry := capabilities.retry
 
 	depResult := r.checkDependencies(ctx, kserve)
 	applyDependencyConditions(condMgr, depResult)
@@ -267,7 +271,12 @@ func (r *KserveModuleReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 
-	r.versionPrefix = r.getVersionPrefix(ctx, kserve)
+	prefix, err := r.getVersionPrefix(ctx, kserve)
+	if err != nil {
+		applyProvisioningCondition(condMgr, map[string]error{"platformConfig": err})
+		return ctrl.Result{}, err
+	}
+	r.versionPrefix = prefix
 	r.expectedPresets = nil
 	r.tracingConfigError = nil
 	r.ocsfAuditLoggingCondition = nil
@@ -276,8 +285,10 @@ func (r *KserveModuleReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if componentErrors == nil {
 		componentErrors = make(map[string]error)
 	}
-	if err := r.reconcileOCSFAuditLogging(ctx, kserve); err != nil {
-		componentErrors["auditLogging"] = err
+	retryAuditLogging, auditLoggingErr := r.reconcileOCSFAuditLogging(ctx, kserve)
+	auditLoggingRetry = auditLoggingRetry || retryAuditLogging
+	if auditLoggingErr != nil {
+		componentErrors["auditLogging"] = auditLoggingErr
 	}
 	applyProvisioningCondition(condMgr, componentErrors)
 	applyOCSFAuditLoggingCondition(condMgr, kserve, r.ocsfAuditLoggingCondition)
@@ -311,6 +322,10 @@ func (r *KserveModuleReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if r.registerDynamicWatches(ctx) {
 		log.Info("self-installed dynamic watch registration pending, requeueing")
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
+	if auditLoggingRetry {
+		log.Info("audit logging capability or policy status read failed, requeueing")
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 
 	return ctrl.Result{}, nil
@@ -354,10 +369,11 @@ func (r *KserveModuleReconciler) reconcile(ctx context.Context, kserve *platform
 					componentErrors[comp.name] = err
 					continue
 				}
-				allResources = append(allResources, resources...)
 				if comp.name == ModelCacheComponentName && len(resources) > 0 {
 					modelCacheResources = resources
 					modelCacheRendered = true
+				} else {
+					allResources = append(allResources, resources...)
 				}
 				continue
 			}
@@ -378,10 +394,11 @@ func (r *KserveModuleReconciler) reconcile(ctx context.Context, kserve *platform
 			componentErrors[comp.name] = err
 			continue
 		}
-		allResources = append(allResources, resources...)
 		if comp.name == ModelCacheComponentName && len(resources) > 0 {
 			modelCacheResources = resources
 			modelCacheRendered = true
+		} else {
+			allResources = append(allResources, resources...)
 		}
 	}
 
@@ -392,6 +409,14 @@ func (r *KserveModuleReconciler) reconcile(ctx context.Context, kserve *platform
 		if err := r.prepareModelCacheCutover(ctx, modelCacheResources); err != nil {
 			return map[string]error{ModelCacheComponentName: fmt.Errorf("preparing ModelCache namespace cutover: %w", err)}
 		}
+		if err := r.prepareModelCacheResize(ctx, kserve); err != nil {
+			// Keep other components reconciling without recreating resources
+			// that resize is deliberately tearing down. Return the error below
+			// so provisioning status and retries still reflect the resize.
+			componentErrors[ModelCacheComponentName] = fmt.Errorf("preparing ModelCache capacity change: %w", err)
+		} else {
+			allResources = append(allResources, modelCacheResources...)
+		}
 	}
 
 	owned, unowned := splitByOwnership(allResources)
@@ -400,19 +425,24 @@ func (r *KserveModuleReconciler) reconcile(ctx context.Context, kserve *platform
 		Owner:     kserve,
 		Resources: owned,
 	}); err != nil {
-		return map[string]error{"deploy": fmt.Errorf("applying owned resources: %w", err)}
+		componentErrors["deploy"] = fmt.Errorf("applying owned resources: %w", err)
+		return componentErrors
 	}
 	if len(unowned) > 0 {
 		if err := r.Deployer.Deploy(ctx, deploy.DeployInput{
 			Client:    r.Client,
 			Resources: unowned,
 		}); err != nil {
-			return map[string]error{"deploy": fmt.Errorf("applying unowned resources: %w", err)}
+			componentErrors["deploy"] = fmt.Errorf("applying unowned resources: %w", err)
+			return componentErrors
 		}
 	}
 
-	log.Info("deployed all resources", "owned", len(owned), "unowned", len(unowned))
+	log.Info("deployed prepared resources", "owned", len(owned), "unowned", len(unowned))
 
+	if len(componentErrors) > 0 {
+		return componentErrors
+	}
 	return nil
 }
 
@@ -502,7 +532,10 @@ func (r *KserveModuleReconciler) applyComponentParams(ctx context.Context,
 
 	if comp.certManagerParams && r.isKubernetes(ctx) {
 		ns := r.getApplicationsNamespace()
-		configData := r.getPlatformConfigData(ctx)
+		configData, err := r.getPlatformConfigData(ctx)
+		if err != nil {
+			return err
+		}
 		certNS := r.getCertManagerNamespace(ctx, configData)
 		if err := applyParams(
 			filepath.Join(manifestDir, comp.dirName(), comp.sourcePathXKS),
@@ -594,33 +627,39 @@ func (r *KserveModuleReconciler) getCertManagerNamespace(ctx context.Context, co
 	return defaultCertManagerNS
 }
 
-func (r *KserveModuleReconciler) getPlatformConfigData(ctx context.Context) map[string]string {
+func (r *KserveModuleReconciler) getPlatformConfigData(ctx context.Context) (map[string]string, error) {
 	cm := &corev1.ConfigMap{}
 	key := types.NamespacedName{Name: platformVersionConfigMap, Namespace: r.getApplicationsNamespace()}
 	if err := r.Get(ctx, key, cm); err != nil {
-		ctrl.LoggerFrom(ctx).V(1).Info("Platform ConfigMap not found",
-			"configmap", key, "error", err)
-		return nil
+		if k8serr.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading platform ConfigMap %s: %w", key, err)
 	}
-	return cm.Data
+	return cm.Data, nil
 }
 
-func (r *KserveModuleReconciler) getPlatformVersion(ctx context.Context) string {
-	return configOrDefault(r.getPlatformConfigData(ctx), platformVersionConfigMapKey, "")
+func (r *KserveModuleReconciler) getPlatformVersion(ctx context.Context) (string, error) {
+	data, err := r.getPlatformConfigData(ctx)
+	return configOrDefault(data, platformVersionConfigMapKey, ""), err
 }
 
-func (r *KserveModuleReconciler) getVersionPrefix(ctx context.Context, kserve *platformv1alpha1.Kserve) string {
-	if v := r.getPlatformVersion(ctx); v != "" {
-		return "v" + strings.ReplaceAll(v, ".", "-")
+func (r *KserveModuleReconciler) getVersionPrefix(ctx context.Context, kserve *platformv1alpha1.Kserve) (string, error) {
+	v, err := r.getPlatformVersion(ctx)
+	if err != nil {
+		return "", err
+	}
+	if v != "" {
+		return "v" + strings.ReplaceAll(v, ".", "-"), nil
 	}
 	// kserve is nil when defaultCleanup renders; the ConfigMap above still gives
 	// the prefix, which cleanup needs to match the deployed preset names.
 	if kserve != nil {
 		if v := kserve.GetAnnotations()["platform.opendatahub.io/version"]; v != "" {
-			return "v" + strings.ReplaceAll(v, ".", "-")
+			return "v" + strings.ReplaceAll(v, ".", "-"), nil
 		}
 	}
-	return "v0-0-0"
+	return "v0-0-0", nil
 }
 
 func (r *KserveModuleReconciler) WorkDir() string {
