@@ -33,13 +33,16 @@ outside the `distro/` sub-package - see `rbac-isolation.md` for the fix.
    pairs, sequences, or mapping nodes. Do not flag single-line descriptive comments (e.g. `# This file
    configures X`). Suggest the appropriate kustomize patch type (strategic merge or JSON patch).
    Place the patch under `config/overlays/odh/patches/` and reference it in the overlay's
-   `kustomization.yaml`.
+   `kustomization.yaml`. Only flag comments the change adds relative to upstream - commented YAML
+   that upstream itself ships is not a midstream change.
 
 ## Exemptions - do not flag
 
 - `config/crd/external/` - vendored third-party CRDs; `opendatahub.io` group references here are
   expected and correct
 - `config/overlays/odh/` - the ODH overlay itself; OCP content here is the point
+- `config/overlays/odh-crds/` - ODH CRD overlay; OCP content is intentional here
+- `config/overlays/odh-modelcache/` - ODH model cache overlay; OCP content is intentional here
 - `config/overlays/odh-test/` - ODH-specific test overlay; OCP content is intentional here
 - `config/overlays/odh-xks/` - ODH on external Kubernetes; midstream overlay, OCP content is intentional here
 - `config/overlays/test/configmap/inferenceservice-openshift-ci-raw.yaml` - known pre-existing drift, tracked for migration to `config/overlays/odh-test/`

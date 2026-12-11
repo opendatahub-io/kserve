@@ -27,11 +27,11 @@ Without the tag, those types are never registered and the controller crashes on 
    Canonical references: `llmisvc-controller.Dockerfile` (Makefile pattern),
    `localmodel-agent.Dockerfile` (Makefile pattern).
 
-2. **Makefile docker-build target not passing GOTAGS** - Every `docker-build-*` target in the
-   Makefile that builds a Go Dockerfile must include `--build-arg GOTAGS=${GOTAGS}` on the
+2. **Makefile docker-build target not passing GOTAGS** - Every `docker-build-*` target in
+   `Makefile.image.mk` that builds a Go Dockerfile must include `--build-arg GOTAGS=${GOTAGS}` on the
    `buildx build` call. `Makefile.overrides.mk` sets `GOTAGS=distro`, but the value only reaches
    the compiler if each target explicitly passes it as a build-arg.
-   Canonical references: `docker-build` and `docker-build-llmisvc` targets in `Makefile`.
+   Canonical references: `docker-build` and `docker-build-llmisvc` targets in `Makefile.image.mk`.
 
 3. **Tekton PipelineRun missing GOTAGS** - Every `odh-*` PipelineRun in `.tekton/` that builds a
    Go image must include `build-args: ["GOTAGS=distro"]` in `spec.params`. The upstream
