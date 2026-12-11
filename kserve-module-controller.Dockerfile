@@ -1,5 +1,5 @@
 # Build the manager binary
-FROM registry.access.redhat.com/ubi9/go-toolset:1.25 AS builder
+FROM registry.access.redhat.com/ubi10/go-toolset:1.27 AS builder
 ENV GOTOOLCHAIN=auto
 ENV PATH="$PATH:/opt/app-root/src/go/bin"
 
@@ -22,8 +22,8 @@ COPY config/               ../config/
 RUN bash hack/get_kserve_manifests.sh
 
 # Runtime
-FROM registry.access.redhat.com/ubi9/ubi-minimal:latest
-RUN microdnf install -y --disablerepo=* --enablerepo=ubi-9-baseos-rpms shadow-utils && \
+FROM registry.access.redhat.com/ubi10/ubi-minimal:latest
+RUN microdnf install -y --disablerepo=* --enablerepo=ubi-10-baseos-rpms shadow-utils && \
     microdnf clean all && \
     useradd kserve -m -u 1000 && \
     microdnf remove -y shadow-utils

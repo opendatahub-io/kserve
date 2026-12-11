@@ -1,5 +1,5 @@
 # Build the manager binary
-FROM registry.access.redhat.com/ubi9/go-toolset:1.26 AS deps
+FROM registry.access.redhat.com/ubi10/go-toolset:1.27 AS deps
 ENV GOTOOLCHAIN=auto
 # distro: UBI go-toolset does not add GOPATH/bin to PATH
 ENV PATH="$PATH:/opt/app-root/src/go/bin"
@@ -41,9 +41,9 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go-licenses save --save_path third_party/library ./cmd/${CMD}
 
 # Copy the controller-manager into a thin image
-FROM registry.access.redhat.com/ubi9/ubi-minimal:latest
+FROM registry.access.redhat.com/ubi10/ubi-minimal:latest
 
-RUN microdnf install -y --disablerepo=* --enablerepo=ubi-9-baseos-rpms shadow-utils && \
+RUN microdnf install -y --disablerepo=* --enablerepo=ubi-10-baseos-rpms shadow-utils && \
     microdnf clean all && \
     useradd kserve -m -u 1000
 RUN microdnf remove -y shadow-utils
