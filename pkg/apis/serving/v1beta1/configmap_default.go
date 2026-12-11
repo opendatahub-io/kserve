@@ -20,6 +20,8 @@ package v1beta1
 
 // OpenShiftConfig is a stub for non-distro builds.
 // The actual implementation is in configmap_odh.go (distro build).
+// +kubebuilder:object:generate=false
+// +k8s:openapi-gen=false
 type OpenShiftConfig struct {
 	// ModelcachePermissionFixImage is the image used for fixing modelcache permissions.
 	// This field exists in the stub to allow tests to compile in non-distro builds.

@@ -121,7 +121,3 @@ const (
 	TransformerTLSMountPath  = "/etc/tls/private"
 	TransformerHTTPSPort     = int32(8443)
 )
-
-func init() {
-	ServiceAnnotationDisallowedList = append(ServiceAnnotationDisallowedList, ODHKserveRawAuth, ODHKserveAuditLoggingProfile)
-}
