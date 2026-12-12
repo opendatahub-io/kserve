@@ -20,11 +20,8 @@ package llmisvc
 
 import (
 	"regexp"
-	"slices"
-	"strings"
 
 	"github.com/coreos/go-semver/semver"
-	corev1 "k8s.io/api/core/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/utils"
@@ -66,37 +63,6 @@ var enableSslRefreshRegexp = regexp.MustCompile(`(?m)^\s*--enable-ssl-refresh(=(
 // ${SSL_REFRESH_ARGS} reference in the launch line must not match: only the
 // assignment of the actual flag counts as configured rotation.
 var sslRefreshArgsAssignmentRegexp = regexp.MustCompile(`(?m)^\s*SSL_REFRESH_ARGS=["']?--enable-ssl-refresh["']?`)
-
-// vllmUseRustFrontendEnv is the environment variable that selects the vLLM Rust
-// frontend at startup, mirroring upstream vLLM's VLLM_USE_RUST_FRONTEND.
-const vllmUseRustFrontendEnv = "VLLM_USE_RUST_FRONTEND"
-
-// rustFrontendEnableValues mirrors the boolean strings that Python's distutils-style
-// strtobool (used by vLLM's env parsing) treats as true, compared case-insensitively.
-var rustFrontendEnableValues = []string{"y", "yes", "t", "true", "on", "1"}
-
-// rustFrontendSelected reports whether the given container statically enables the
-// vLLM Rust frontend via the VLLM_USE_RUST_FRONTEND environment variable.
-//
-// Only directly-set Env entries are inspected: values injected through envFrom or
-// referenced ConfigMaps/Secrets are not visible to this static check — the launch
-// script performs the same check at runtime for crash-safety, so the gap is limited
-// to the controller's best-effort view here. Unset, empty and unrecognized values
-// count as "not selected" (the Python frontend remains the default).
-func rustFrontendSelected(container *corev1.Container) bool {
-	for _, env := range container.Env {
-		if env.Name != vllmUseRustFrontendEnv || env.ValueFrom != nil {
-			continue
-		}
-		if slices.ContainsFunc(rustFrontendEnableValues, func(v string) bool {
-			return strings.EqualFold(env.Value, v)
-		}) {
-			return true
-		}
-		return false
-	}
-	return false
-}
 
 // llmSvcHasSidecar does a naive check to determine if the workloads of an LLMIsvc
 // may include a routing sidecar

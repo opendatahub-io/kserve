@@ -27,56 +27,6 @@ import (
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 )
 
-func TestRustFrontendSelected(t *testing.T) {
-	envWith := func(value string, valueFrom *corev1.EnvVarSource) corev1.Container {
-		return corev1.Container{
-			Env: []corev1.EnvVar{{
-				Name:      vllmUseRustFrontendEnv,
-				Value:     value,
-				ValueFrom: valueFrom,
-			}},
-		}
-	}
-
-	t.Run("strtobool truthy values select the Rust frontend", func(t *testing.T) {
-		for _, value := range []string{"y", "yes", "t", "true", "on", "1", "TRUE", "Yes", "ON", "True"} {
-			c := envWith(value, nil)
-			assert.True(t, rustFrontendSelected(&c),
-				"VLLM_USE_RUST_FRONTEND=%q must select the Rust frontend", value)
-		}
-	})
-
-	t.Run("false, unset, empty and unrecognized values keep the Python frontend", func(t *testing.T) {
-		for _, value := range []string{"0", "false", "no", "off", "n", "f", "", "garbage"} {
-			c := envWith(value, nil)
-			assert.False(t, rustFrontendSelected(&c),
-				"VLLM_USE_RUST_FRONTEND=%q must not select the Rust frontend", value)
-		}
-		assert.False(t, rustFrontendSelected(&corev1.Container{}), "unset env must keep the Python frontend")
-	})
-
-	t.Run("envFrom references are not statically resolvable", func(t *testing.T) {
-		c := envWith("", &corev1.EnvVarSource{
-			ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: "frontend-config"},
-				Key:                  "rust",
-			},
-		})
-		assert.False(t, rustFrontendSelected(&c),
-			"envFrom-backed values must not be treated as Rust-frontend selected; the launch script re-checks at runtime")
-	})
-
-	t.Run("other env vars are ignored", func(t *testing.T) {
-		c := corev1.Container{
-			Env: []corev1.EnvVar{
-				{Name: "SOME_OTHER_ENV", Value: "1"},
-				{Name: vllmUseRustFrontendEnv, Value: "1"},
-			},
-		}
-		assert.True(t, rustFrontendSelected(&c))
-	})
-}
-
 func TestLlmSvcHasTlsRotationEnabledScriptForms(t *testing.T) {
 	// The launch script as emitted before the Rust-frontend gating: the bare
 	// flag inside a bash script passed as the entry after /bin/bash -c.
@@ -118,12 +68,12 @@ func TestLlmSvcHasTlsRotationEnabledScriptForms(t *testing.T) {
 	t.Run("gated assignment with Python frontend counts as rotation enabled", func(t *testing.T) {
 		assert.True(t, llmSvcHasTlsRotationEnabled(newSvc([]string{gatedScript}, nil)))
 		assert.True(t, llmSvcHasTlsRotationEnabled(newSvc([]string{gatedScript},
-			[]corev1.EnvVar{{Name: vllmUseRustFrontendEnv, Value: "0"}})))
+			[]corev1.EnvVar{{Name: vllmRustFrontendEnv, Value: "0"}})))
 	})
 
 	t.Run("gated assignment with Rust frontend counts as rotation disabled", func(t *testing.T) {
 		assert.False(t, llmSvcHasTlsRotationEnabled(newSvc([]string{gatedScript},
-			[]corev1.EnvVar{{Name: vllmUseRustFrontendEnv, Value: "1"}})))
+			[]corev1.EnvVar{{Name: vllmRustFrontendEnv, Value: "1"}})))
 	})
 
 	t.Run("empty assignment and bare variable reference do not count", func(t *testing.T) {
