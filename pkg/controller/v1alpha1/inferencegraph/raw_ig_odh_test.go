@@ -156,6 +156,9 @@ func odhExpectedRouterPodSpec(args []string, env []corev1.EnvVar, serviceAccount
 					Capabilities: &corev1.Capabilities{
 						Drop: []corev1.Capability{corev1.Capability("ALL")},
 					},
+					SeccompProfile: &corev1.SeccompProfile{
+						Type: corev1.SeccompProfileTypeRuntimeDefault,
+					},
 				},
 				VolumeMounts: []corev1.VolumeMount{odhServiceCaBundleMount},
 			},
