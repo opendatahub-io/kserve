@@ -20,8 +20,11 @@ package llmisvc
 
 import (
 	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/coreos/go-semver/semver"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/utils"
@@ -53,6 +56,48 @@ var sidecarCertRotationMinVersion = semver.New(SidecarCertRotationMinVersionStr)
 // 1, t, T, true, True, TRUE.
 var enableSslRefreshRegexp = regexp.MustCompile(`(?m)^\s*--enable-ssl-refresh(=(1|t|T|true|True|TRUE))?(\s+|\\|$)`)
 
+// sslRefreshArgsAssignmentRegexp matches the variable-assignment form the launch
+// scripts use since the Rust-frontend gating landed upstream (kserve/kserve#6851):
+// the gate assigns SSL_REFRESH_ARGS="--enable-ssl-refresh" by default and blanks
+// it when VLLM_USE_RUST_FRONTEND selects the Rust frontend, so the emitted script
+// no longer contains the bare flag.
+//
+// The empty assignment on the Rust-frontend path ("SSL_REFRESH_ARGS=\"\"") and the
+// ${SSL_REFRESH_ARGS} reference in the launch line must not match: only the
+// assignment of the actual flag counts as configured rotation.
+var sslRefreshArgsAssignmentRegexp = regexp.MustCompile(`(?m)^\s*SSL_REFRESH_ARGS=["']?--enable-ssl-refresh["']?`)
+
+// vllmUseRustFrontendEnv is the environment variable that selects the vLLM Rust
+// frontend at startup, mirroring upstream vLLM's VLLM_USE_RUST_FRONTEND.
+const vllmUseRustFrontendEnv = "VLLM_USE_RUST_FRONTEND"
+
+// rustFrontendEnableValues mirrors the boolean strings that Python's distutils-style
+// strtobool (used by vLLM's env parsing) treats as true, compared case-insensitively.
+var rustFrontendEnableValues = []string{"y", "yes", "t", "true", "on", "1"}
+
+// rustFrontendSelected reports whether the given container statically enables the
+// vLLM Rust frontend via the VLLM_USE_RUST_FRONTEND environment variable.
+//
+// Only directly-set Env entries are inspected: values injected through envFrom or
+// referenced ConfigMaps/Secrets are not visible to this static check — the launch
+// script performs the same check at runtime for crash-safety, so the gap is limited
+// to the controller's best-effort view here. Unset, empty and unrecognized values
+// count as "not selected" (the Python frontend remains the default).
+func rustFrontendSelected(container *corev1.Container) bool {
+	for _, env := range container.Env {
+		if env.Name != vllmUseRustFrontendEnv || env.ValueFrom != nil {
+			continue
+		}
+		if slices.ContainsFunc(rustFrontendEnableValues, func(v string) bool {
+			return strings.EqualFold(env.Value, v)
+		}) {
+			return true
+		}
+		return false
+	}
+	return false
+}
+
 // llmSvcHasSidecar does a naive check to determine if the workloads of an LLMIsvc
 // may include a routing sidecar
 func llmSvcHasSidecar(llmSvc *v1alpha2.LLMInferenceService) bool {
@@ -82,6 +127,18 @@ func llmSvcHasSidecar(llmSvc *v1alpha2.LLMInferenceService) bool {
 // because requests reach decode pods first. When a routing sidecar is present the check is
 // delegated to sidecarTlsRotationEnabled. Returns true (InsecureSkipVerify=false) when the
 // main container is absent or the flag cannot be determined, for the stricter FIPS-safe posture.
+//
+// The vLLM Rust frontend rejects --enable-ssl-refresh at startup (the argument is on the
+// frontend's unsupported list until vllm-project/vllm#47362 merges upstream), so the launch
+// script skips the flag at runtime when VLLM_USE_RUST_FRONTEND selects the Rust frontend.
+// That runtime skip leaves the literal flag text in the emitted command, so the Rust-frontend
+// selection is detected here as well to keep this static view consistent with runtime
+// behaviour; rotation is treated as unavailable so clients fall back to InsecureSkipVerify.
+//
+// Both script generations are recognised here: the pre-gating literal flag (matched by
+// enableSslRefreshRegexp) and the gated SSL_REFRESH_ARGS assignment (matched by
+// sslRefreshArgsAssignmentRegexp), so this analysis survives the upstream sync of the
+// Rust-frontend template gating (kserve/kserve#6851) in either landing order.
 func llmSvcHasTlsRotationEnabled(llmSvc *v1alpha2.LLMInferenceService) bool {
 	if llmSvcHasSidecar(llmSvc) {
 		return sidecarTlsRotationEnabled(llmSvc)
@@ -98,8 +155,13 @@ func llmSvcHasTlsRotationEnabled(llmSvc *v1alpha2.LLMInferenceService) bool {
 		return true
 	}
 
+	if rustFrontendSelected(container) {
+		return false
+	}
+
 	for _, cmdEntry := range container.Command {
-		if enableSslRefreshRegexp.MatchString(cmdEntry) {
+		if enableSslRefreshRegexp.MatchString(cmdEntry) ||
+			sslRefreshArgsAssignmentRegexp.MatchString(cmdEntry) {
 			return true
 		}
 	}

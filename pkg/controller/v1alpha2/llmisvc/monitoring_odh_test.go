@@ -413,6 +413,103 @@ var _ = Describe("PodMonitor TLS configuration", func() {
 		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
 	})
 
+	It("should set InsecureSkipVerify=false with the gated SSL_REFRESH_ARGS assignment form", func(ctx SpecContext) {
+		svcName := "tls-cfg-ssl-refresh-args-form"
+		testNs := NewTestNamespace(ctx, envTest)
+
+		// Mirrors the launch script after the Rust-frontend template gating
+		// (kserve/kserve#6851): the flag is assigned to a variable instead of
+		// appearing as a bare argument in the launch line. The Python frontend
+		// keeps the assignment, so rotation must still be detected.
+		script := "SSL_REFRESH_ARGS=\"--enable-ssl-refresh\"\n" +
+			"case \"$(printf '%s' \"${VLLM_USE_RUST_FRONTEND:-}\" | tr '[:upper:]' '[:lower:]')\" in\n" +
+			"  y|yes|t|true|on|1)\n" +
+			"    SSL_REFRESH_ARGS=\"\"\n" +
+			"    ;;\n" +
+			"esac\n" +
+			"eval \"exec vllm serve /mnt/models \\\n" +
+			"              ${SSL_REFRESH_ARGS} \\\n"
+
+		llmSvc := LLMInferenceService(svcName,
+			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+			WithModelURI("hf://facebook/opt-125m"),
+			WithTemplate(&corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name:    "main",
+					Command: []string{"/bin/bash", "-c", script},
+				}},
+			}),
+		)
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
+		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
+		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeFalse()))
+		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
+		Expect(tlsCfg.CA.Secret.Name).To(Equal(kmeta.ChildName(svcName, "-kserve-self-signed-certs")))
+	})
+
+	It("should set InsecureSkipVerify=true when Rust frontend is selected even if flag is present", func(ctx SpecContext) {
+		svcName := "tls-cfg-rust-frontend"
+		testNs := NewTestNamespace(ctx, envTest)
+
+		llmSvc := LLMInferenceService(svcName,
+			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+			WithModelURI("hf://facebook/opt-125m"),
+			WithTemplate(&corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name:    "main",
+					Command: []string{"vllm", "--enable-ssl-refresh"},
+					Env: []corev1.EnvVar{{
+						Name:  "VLLM_USE_RUST_FRONTEND",
+						Value: "1",
+					}},
+				}},
+			}),
+		)
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+		// The Rust frontend rejects --enable-ssl-refresh at startup, so the launch
+		// script drops the flag at runtime; rotation must be treated as unavailable
+		// even though the literal flag text is still present in the command.
+		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
+		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
+		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeTrue()))
+		Expect(tlsCfg.CA.Secret).To(BeNil())
+		Expect(tlsCfg.CA.ConfigMap).To(BeNil())
+	})
+
+	It("should keep rotation-enabled config when VLLM_USE_RUST_FRONTEND is explicitly disabled", func(ctx SpecContext) {
+		svcName := "tls-cfg-rust-frontend-off"
+		testNs := NewTestNamespace(ctx, envTest)
+
+		llmSvc := LLMInferenceService(svcName,
+			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+			WithModelURI("hf://facebook/opt-125m"),
+			WithTemplate(&corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name:    "main",
+					Command: []string{"vllm", "--enable-ssl-refresh"},
+					Env: []corev1.EnvVar{{
+						Name:  "VLLM_USE_RUST_FRONTEND",
+						Value: "0",
+					}},
+				}},
+			}),
+		)
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+		// VLLM_USE_RUST_FRONTEND=0 keeps the Python frontend: rotation works.
+		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
+		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
+		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeFalse()))
+		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
+		Expect(tlsCfg.CA.Secret.Name).To(Equal(kmeta.ChildName(svcName, "-kserve-self-signed-certs")))
+	})
+
 	It("should set InsecureSkipVerify=true when sidecar present but no version annotation", func(ctx SpecContext) {
 		svcName := "tls-cfg-sidecar-no-ver"
 		testNs := NewTestNamespace(ctx, envTest)
