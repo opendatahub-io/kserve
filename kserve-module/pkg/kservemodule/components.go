@@ -78,7 +78,7 @@ var components = []componentConfig{
 		name:         ModelCacheComponentName,
 		manifestName: KserveComponentName,
 		sourcePath:   ModelCacheManifestSourcePath,
-		imageMap:     kserveImageParamMap,
+		imageMap:     modelCacheImageParamMap,
 		enabled:      isModelCacheEnabled,
 		postRender:   modelCacheComponentPostRender,
 		extraCleanup: cleanupModelCacheComponent,

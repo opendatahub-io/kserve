@@ -11,15 +11,17 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 
 COPY kserve-module/cmd/kserve-module/ cmd/kserve-module/
+COPY kserve-module/cmd/verify-manifests/ cmd/verify-manifests/
 COPY kserve-module/pkg/              pkg/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=readonly go build -a -o manager ./cmd/kserve-module
+    CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=readonly go build -a -o manager ./cmd/kserve-module && \
+    CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=readonly go build -o verify-manifests ./cmd/verify-manifests
 
 # Collect kserve + odh-model-controller manifests
 COPY kserve-module/hack/  hack/
 COPY config/               ../config/
-RUN bash hack/get_kserve_manifests.sh
+RUN bash hack/get_kserve_manifests.sh && ./verify-manifests opt/manifests
 
 # Runtime
 FROM registry.access.redhat.com/ubi9/ubi-minimal:latest
