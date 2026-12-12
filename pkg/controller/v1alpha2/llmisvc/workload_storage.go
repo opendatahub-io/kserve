@@ -365,6 +365,7 @@ func (r *LLMISVCReconciler) attachHubModelArtifact(ctx context.Context, serviceA
 				if isModelScope {
 					injectCaBundle(llmSvc.Namespace, podSpec, initContainer, storageConfig)
 				}
+				customizePlatformStorageInitializer(llmSvc.Namespace, utils.GetInitContainerWithName(&curr, constants.StorageInitializerContainerName), podSpec, initContainer, storageConfig)
 				return nil
 			}
 		}
@@ -387,6 +388,7 @@ func (r *LLMISVCReconciler) attachHubModelArtifact(ctx context.Context, serviceA
 		if isModelScope {
 			injectCaBundle(llmSvc.Namespace, podSpec, initContainer, storageConfig)
 		}
+		customizePlatformStorageInitializer(llmSvc.Namespace, currentInitContainer, podSpec, initContainer, storageConfig)
 
 		if containerName == tokenizerContainerName {
 			utils.AddEnvVars(initContainer, []corev1.EnvVar{*tokenizerOnlyDownload.DeepCopy()})
@@ -574,6 +576,7 @@ func (r *LLMISVCReconciler) attachMultiStorageDownloads(
 		if err != nil {
 			log.FromContext(ctx).Error(err, "Failed to find default service account", "namespace", llmSvc.Namespace)
 			injectCaBundle(llmSvc.Namespace, podSpec, initPtr, storageConfig)
+			customizePlatformStorageInitializer(llmSvc.Namespace, utils.GetInitContainerWithName(&curr, constants.StorageInitializerContainerName), podSpec, initPtr, storageConfig)
 			return nil
 		}
 	}
@@ -602,6 +605,7 @@ func (r *LLMISVCReconciler) attachMultiStorageDownloads(
 	}
 
 	injectCaBundle(llmSvc.Namespace, podSpec, initPtr, storageConfig)
+	customizePlatformStorageInitializer(llmSvc.Namespace, currentInit, podSpec, initPtr, storageConfig)
 	return nil
 }
 

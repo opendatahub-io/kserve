@@ -662,7 +662,7 @@ OPENTELEMETRY_OPERATOR_VERSION=0.114.1
 LWS_VERSION=v1.0.0
 GATEWAY_API_VERSION=v1.6.2
 GIE_VERSION=v1.6.2
-LLMD_ROUTER_VERSION=v1.0.0
+LLMD_ROUTER_VERSION=v1.1.0
 
 #================================================
 # Global Variables (from global-vars.env)
@@ -2555,10 +2555,10 @@ spec:
     - --port=8080
     - --served-model-name={{.Name}}
     - --model=/mnt/models
+    - --api-server-count=1
     command:
-    - python
-    - -m
-    - vllm.entrypoints.openai.api_server
+    - vllm
+    - serve
     env:
     - name: LMCACHE_USE_EXPERIMENTAL
       value: "True"
@@ -2926,9 +2926,11 @@ spec:
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
-          $@"
+          \"\$@\""
       - --
       env:
+      - name: KSERVE_ARGS_CONFIG_VERSION
+        value: "1"
       - name: KSERVE_KV_TRANSFER_ARGS
         value: ""
       - name: KSERVE_MODEL_ARGS
@@ -2943,7 +2945,7 @@ spec:
         valueFrom:
           fieldRef:
             fieldPath: status.podIP
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: vllm/vllm-openai:v0.34.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -2978,6 +2980,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -3028,7 +3031,7 @@ spec:
             fieldPath: metadata.namespace
       - name: SSL_CERT_DIR
         value: /var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs
-      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0
+      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
       imagePullPolicy: IfNotPresent
       livenessProbe:
         failureThreshold: 3
@@ -3376,9 +3379,11 @@ spec:
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
-          $@"
+          \"\$@\""
       - --
       env:
+      - name: KSERVE_ARGS_CONFIG_VERSION
+        value: "1"
       - name: KSERVE_KV_TRANSFER_ARGS
         value: ""
       - name: KSERVE_MODEL_ARGS
@@ -3393,7 +3398,7 @@ spec:
         valueFrom:
           fieldRef:
             fieldPath: status.podIP
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: vllm/vllm-openai:v0.34.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -3432,6 +3437,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -3482,7 +3488,7 @@ spec:
             fieldPath: metadata.namespace
       - name: SSL_CERT_DIR
         value: /var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs
-      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0
+      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
       imagePullPolicy: IfNotPresent
       livenessProbe:
         failureThreshold: 3
@@ -3801,9 +3807,11 @@ spec:
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
-          $@"
+          \"\$@\""
       - --
       env:
+      - name: KSERVE_ARGS_CONFIG_VERSION
+        value: "1"
       - name: KSERVE_KV_TRANSFER_ARGS
         value: ""
       - name: KSERVE_MODEL_ARGS
@@ -3820,7 +3828,7 @@ spec:
             fieldPath: status.podIP
       - name: VLLM_RANDOMIZE_DP_DUMMY_INPUTS
         value: "1"
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: vllm/vllm-openai:v0.34.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -3843,6 +3851,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       terminationMessagePath: /dev/termination-log
@@ -4118,9 +4127,11 @@ spec:
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
-          $@"
+          \"\$@\""
       - --
       env:
+      - name: KSERVE_ARGS_CONFIG_VERSION
+        value: "1"
       - name: KSERVE_KV_TRANSFER_ARGS
         value: ""
       - name: KSERVE_MODEL_ARGS
@@ -4155,7 +4166,7 @@ spec:
         value: /var/cache/vllm/vllm
       - name: FLASHINFER_WORKSPACE_BASE
         value: /var/cache/vllm/flashinfer
-      image: docker.io/vllm/vllm-openai:v0.31.0
+      image: vllm/vllm-openai:v0.34.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -4222,6 +4233,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -4277,7 +4289,7 @@ spec:
             fieldPath: status.podIP
       - name: SSL_CERT_DIR
         value: /var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs
-      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0
+      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
       imagePullPolicy: IfNotPresent
       livenessProbe:
         failureThreshold: 3
@@ -4567,9 +4579,11 @@ spec:
           {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
-          $@"
+          \"\$@\""
       - --
       env:
+      - name: KSERVE_ARGS_CONFIG_VERSION
+        value: "1"
       - name: KSERVE_KV_TRANSFER_ARGS
         value: ""
       - name: KSERVE_MODEL_ARGS
@@ -4604,7 +4618,7 @@ spec:
         value: /var/cache/vllm/vllm
       - name: FLASHINFER_WORKSPACE_BASE
         value: /var/cache/vllm/flashinfer
-      image: docker.io/vllm/vllm-openai:v0.31.0
+      image: vllm/vllm-openai:v0.34.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -4671,6 +4685,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -4726,7 +4741,7 @@ spec:
             fieldPath: status.podIP
       - name: SSL_CERT_DIR
         value: /var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs
-      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0
+      image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
       imagePullPolicy: IfNotPresent
       livenessProbe:
         failureThreshold: 3
@@ -5084,9 +5099,11 @@ spec:
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
             ${VLLM_ADDITIONAL_ARGS} \
-            $@"
+            \"\$@\""
         - --
         env:
+        - name: KSERVE_ARGS_CONFIG_VERSION
+          value: "1"
         - name: KSERVE_KV_TRANSFER_ARGS
           value: ""
         - name: KSERVE_MODEL_ARGS
@@ -5101,7 +5118,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+        image: vllm/vllm-openai:v0.34.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -5136,6 +5153,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
@@ -5452,9 +5470,11 @@ spec:
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
             ${VLLM_ADDITIONAL_ARGS} \
-            $@"
+            \"\$@\""
         - --
         env:
+        - name: KSERVE_ARGS_CONFIG_VERSION
+          value: "1"
         - name: KSERVE_KV_TRANSFER_ARGS
           value: ""
         - name: KSERVE_MODEL_ARGS
@@ -5469,7 +5489,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+        image: vllm/vllm-openai:v0.34.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -5508,6 +5528,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
@@ -5810,9 +5831,11 @@ spec:
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
             ${VLLM_ADDITIONAL_ARGS} \
-            $@"
+            \"\$@\""
         - --
         env:
+        - name: KSERVE_ARGS_CONFIG_VERSION
+          value: "1"
         - name: KSERVE_KV_TRANSFER_ARGS
           value: ""
         - name: KSERVE_MODEL_ARGS
@@ -5827,7 +5850,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+        image: vllm/vllm-openai:v0.34.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -5850,6 +5873,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         terminationMessagePath: /dev/termination-log
@@ -6110,9 +6134,11 @@ spec:
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             ${VLLM_ADDITIONAL_ARGS} \
-            $@"
+            \"\$@\""
         - --
         env:
+        - name: KSERVE_ARGS_CONFIG_VERSION
+          value: "1"
         - name: KSERVE_KV_TRANSFER_ARGS
           value: ""
         - name: KSERVE_MODEL_ARGS
@@ -6149,7 +6175,7 @@ spec:
           value: /var/cache/vllm/vllm
         - name: FLASHINFER_WORKSPACE_BASE
           value: /var/cache/vllm/flashinfer
-        image: docker.io/vllm/vllm-openai:v0.31.0
+        image: vllm/vllm-openai:v0.34.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -6216,6 +6242,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
@@ -6470,9 +6497,11 @@ spec:
             {{ if .GlobalConfig.EnableTLS }}--ssl-certfile /var/run/kserve/tls/tls.crt{{- end }} \
             {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
             ${VLLM_ADDITIONAL_ARGS} \
-            $@"
+            \"\$@\""
         - --
         env:
+        - name: KSERVE_ARGS_CONFIG_VERSION
+          value: "1"
         - name: KSERVE_KV_TRANSFER_ARGS
           value: ""
         - name: KSERVE_MODEL_ARGS
@@ -6509,7 +6538,7 @@ spec:
           value: /var/cache/vllm/vllm
         - name: FLASHINFER_WORKSPACE_BASE
           value: /var/cache/vllm/flashinfer
-        image: docker.io/vllm/vllm-openai:v0.31.0
+        image: vllm/vllm-openai:v0.34.0
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -6576,6 +6605,7 @@ spec:
             - ALL
           readOnlyRootFilesystem: false
           runAsNonRoot: true
+          runAsUser: 2000
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
@@ -7069,7 +7099,7 @@ spec:
   router:
     scheduler:
       annotations:
-        app.kubernetes.io/version: 1.0.0
+        app.kubernetes.io/version: 1.1.0
       pool:
         spec:
           endpointPickerRef:
@@ -7112,10 +7142,15 @@ spec:
             }}{{ else }}__KSERVE_OMIT_ARG__{{ end }}'
           - '{{ if .GlobalConfig.TLSCipherSuites }}--tls-cipher-suites={{ .GlobalConfig.TLSCipherSuites
             }}{{ else }}__KSERVE_OMIT_ARG__{{ end }}'
+          - '{{ if .GlobalConfig.EPPMaxRequestBodySize }}--max-request-body-size={{
+            .GlobalConfig.EPPMaxRequestBodySize }}{{ else }}--max-request-body-size=0{{
+            end }}'
           env:
           - name: SSL_CERT_DIR
             value: /var/run/kserve/tls:/var/run/secrets/kubernetes.io/serviceaccount:/etc/pki/tls/certs
-          image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.0.0
+          - name: GOMEMLIMIT
+            value: '{{ eppGOMEMLIMIT .Spec.Router }}'
+          image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0
           imagePullPolicy: IfNotPresent
           lifecycle:
             preStop:
@@ -7520,9 +7555,11 @@ spec:
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
-          $@"
+          \"\$@\""
       - --
       env:
+      - name: KSERVE_ARGS_CONFIG_VERSION
+        value: "1"
       - name: KSERVE_KV_TRANSFER_ARGS
         value: ""
       - name: KSERVE_MODEL_ARGS
@@ -7533,7 +7570,7 @@ spec:
         value: INFO
       - name: HF_HUB_CACHE
         value: /models
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: vllm/vllm-openai:v0.34.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -7568,6 +7605,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -8009,9 +8047,11 @@ spec:
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
-          $@"
+          \"\$@\""
       - --
       env:
+      - name: KSERVE_ARGS_CONFIG_VERSION
+        value: "1"
       - name: KSERVE_KV_TRANSFER_ARGS
         value: ""
       - name: KSERVE_MODEL_ARGS
@@ -8022,7 +8062,7 @@ spec:
         value: INFO
       - name: HF_HUB_CACHE
         value: /models
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: vllm/vllm-openai:v0.34.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -8061,6 +8101,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       startupProbe:
@@ -8340,9 +8381,11 @@ spec:
           {{ if .GlobalConfig.EnableTLS }}--ssl-keyfile /var/run/kserve/tls/tls.key{{- end }} \
           {{ if and .GlobalConfig.EnableTLS .GlobalConfig.TLSCipherSuitesOpenSSL }}${TLS_CIPHER_ARGS}{{- end }} \
           ${VLLM_ADDITIONAL_ARGS} \
-          $@"
+          \"\$@\""
       - --
       env:
+      - name: KSERVE_ARGS_CONFIG_VERSION
+        value: "1"
       - name: KSERVE_KV_TRANSFER_ARGS
         value: ""
       - name: KSERVE_MODEL_ARGS
@@ -8353,7 +8396,7 @@ spec:
         value: INFO
       - name: HF_HUB_CACHE
         value: /models
-      image: ghcr.io/llm-d/llm-d-cuda:v0.9.0
+      image: vllm/vllm-openai:v0.34.0
       imagePullPolicy: IfNotPresent
       lifecycle:
         preStop:
@@ -8376,6 +8419,7 @@ spec:
           - ALL
         readOnlyRootFilesystem: false
         runAsNonRoot: true
+        runAsUser: 2000
         seccompProfile:
           type: RuntimeDefault
       terminationMessagePath: /dev/termination-log
@@ -9884,6 +9928,8 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              runtimeClassName:
+                type: string
               schedulerName:
                 type: string
               storageHelper:
@@ -12000,6 +12046,8 @@ spec:
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  runtimeClassName:
+                    type: string
                   schedulerName:
                     type: string
                   tensorParallelSize:
@@ -18974,6 +19022,8 @@ spec:
                               type: string
                             batchSize:
                               type: integer
+                            logAllResponses:
+                              type: boolean
                             marshallerUrl:
                               type: string
                             metadataAnnotations:
@@ -34114,6 +34164,8 @@ spec:
                         type: string
                       batchSize:
                         type: integer
+                      logAllResponses:
+                        type: boolean
                       marshallerUrl:
                         type: string
                       metadataAnnotations:
@@ -39129,6 +39181,8 @@ spec:
                         type: string
                       batchSize:
                         type: integer
+                      logAllResponses:
+                        type: boolean
                       marshallerUrl:
                         type: string
                       metadataAnnotations:
@@ -53417,6 +53471,8 @@ spec:
                         type: string
                       batchSize:
                         type: integer
+                      logAllResponses:
+                        type: boolean
                       marshallerUrl:
                         type: string
                       metadataAnnotations:
@@ -56258,6 +56314,8 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              runtimeClassName:
+                type: string
               schedulerName:
                 type: string
               storageHelper:
@@ -58374,6 +58432,8 @@ spec:
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  runtimeClassName:
+                    type: string
                   schedulerName:
                     type: string
                   tensorParallelSize:
@@ -60198,7 +60258,12 @@ data:
            "cpuLimit": "1",
 
            # defaultUrl specifies the default logger url. If logger is not specified in the resource this url is used.
-           "defaultUrl": "http://default-broker"
+           "defaultUrl": "http://default-broker",
+
+           # logAllResponses logs response payloads regardless of their status code and adds a statuscode
+           # extension attribute to the response cloud event. Defaults to false, in which case only 200 responses are logged.
+           # The logAllResponses field of the InferenceService logger spec takes precedence over this value.
+           "logAllResponses": false
        }
 
      # ====================================== BATCHER CONFIGURATION ======================================
