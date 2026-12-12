@@ -294,6 +294,7 @@ func (r *ServiceReconciler) Reconcile(ctx context.Context) ([]*corev1.Service, e
 		case constants.CheckResultCreate:
 			opErr = r.client.Create(ctx, svc)
 		case constants.CheckResultUpdate:
+			preserveServiceIdentity(svc, existing)
 			opErr = r.client.Update(ctx, svc)
 		case constants.CheckResultExisted:
 			if svc.Labels[constants.KServeManagedLabelKey] != existing.Labels[constants.KServeManagedLabelKey] {
