@@ -3,7 +3,7 @@
 # This file does not exist on upstream kserve/kserve.
 
 # UBI base image for Python Dockerfiles (upstream defaults to python:3.11-slim-bookworm).
-BASE_IMG = registry.access.redhat.com/ubi9/python-311:9.7
+BASE_IMG = registry.access.redhat.com/ubi10/python-312-minimal:10.3
 
 # Enable distro build tag for platform-specific code.
 # GOTAGS is picked up by the main Makefile to set GOFLAGS and --build-arg for Docker.
