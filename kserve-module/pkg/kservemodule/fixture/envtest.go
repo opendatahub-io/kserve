@@ -56,11 +56,13 @@ func SetupTestEnv(ctx context.Context) *TestEnv {
 	cli, err := client.New(cfg, client.Options{Scheme: scheme})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+	opts := ctrl.Options{
 		Scheme:         scheme,
 		Metrics:        metricsserver.Options{BindAddress: "0"},
 		LeaderElection: false,
-	})
+	}
+	kservemodule.ConfigureCache(&opts)
+	mgr, err := ctrl.NewManager(cfg, opts)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 	CreateCRD(ctx, cli, "operators.coreos.com", "v1alpha1", "Subscription", apiextensionsv1.NamespaceScoped)
@@ -115,6 +117,13 @@ data:
   ingress: "{}"
   service: "{}"
   oauthProxy: '{"image":"registry.example.com/oauth-proxy:latest","memoryRequest":"64Mi","memoryLimit":"128Mi","cpuRequest":"100m","cpuLimit":"200m"}'
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kserve-webhook-server-secret
+data:
+  value: ZXhwZWN0ZWQ=
 `
 	modelCtrlManifest := `apiVersion: v1
 kind: ConfigMap

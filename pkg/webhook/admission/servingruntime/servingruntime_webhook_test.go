@@ -2107,9 +2107,9 @@ func (f *fakeDecoder) Decode(_ admission.Request, into runtime.Object) error {
 	}
 	switch v := into.(type) {
 	case *v1alpha1.ServingRuntime:
-		*v = *(f.obj.(*v1alpha1.ServingRuntime))
+		*v = *f.obj.(*v1alpha1.ServingRuntime)
 	case *v1alpha1.ClusterServingRuntime:
-		*v = *(f.obj.(*v1alpha1.ClusterServingRuntime))
+		*v = *f.obj.(*v1alpha1.ClusterServingRuntime)
 	}
 	return nil
 }
