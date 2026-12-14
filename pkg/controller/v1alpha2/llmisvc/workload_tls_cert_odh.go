@@ -46,7 +46,9 @@ var (
 
 // createWorkloadCertificate returns a createCertFunc that generates a CA-signed TLS certificate.
 // It loads the CA certificate from the OpenShift service-ca secret and signs the certificate with it.
-func (r *LLMISVCReconciler) createWorkloadCertificate(ctx context.Context, dnsNames []string, ips []string) createCertFunc {
+// existingKey, when it holds a usable PKCS8 RSA key (≥2048 bits), is reused instead of generating
+// a fresh key — matching the upstream self-signed path's key-reuse behavior.
+func (r *LLMISVCReconciler) createWorkloadCertificate(ctx context.Context, dnsNames []string, ips []string, existingKey []byte) createCertFunc {
 	return func() (*certBundle, error) {
 		caCert, caSigner, caCertPEM, err := loadCAFromSecret(ctx, r.Client, ServiceCASigningSecretName, ServiceCASigningSecretNamespace)
 		if err != nil {
@@ -82,17 +84,28 @@ func (r *LLMISVCReconciler) createWorkloadCertificate(ctx context.Context, dnsNa
 			IPAddresses:           ipAddresses,
 		}
 
-		priv, err := rsa.GenerateKey(rand.Reader, 4096)
+		sign := func(priv *rsa.PrivateKey) ([]byte, error) {
+			der, err := x509.CreateCertificate(rand.Reader, &template, caCert, &priv.PublicKey, caSigner)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create CA-signed TLS certificate: %w", err)
+			}
+			return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
+		}
+		if stored := parseServingCertificateKey(existingKey); stored != nil {
+			if cert, err := sign(stored); err == nil {
+				return &certBundle{Key: existingKey, Cert: cert, CACert: caCertPEM}, nil
+			}
+		}
+
+		priv, err := r.generateCertificateKey()
 		if err != nil {
 			return nil, fmt.Errorf("error generating key: %w", err)
 		}
 
-		// Sign the certificate with the CA.
-		derBytes, err := x509.CreateCertificate(rand.Reader, &template, caCert, &priv.PublicKey, caSigner)
+		certBytes, err := sign(priv)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create CA-signed TLS certificate: %w", err)
+			return nil, err
 		}
-		certBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
 
 		privBytes, err := x509.MarshalPKCS8PrivateKey(priv)
 		if err != nil {
