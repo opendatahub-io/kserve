@@ -83,10 +83,10 @@ if [[ "${1:-}" =~ llminferenceservice|llmisvc ]]; then
   "${SCRIPT_DIR}/setup-llm.sh" --skip-kserve --deploy-kuadrant
 fi
 
-# LLMISvc tracing infrastructure: Jaeger All-in-One via Helm (not OLM).
-# Required by test/e2e/llmisvc/test_tracing.py (OTLP :4317, Query :16686).
-if [[ "${1:-}" =~ "tracing" ]]; then
-  echo "Setting up Jaeger (Helm) for LLMISVC tracing e2e..."
+# Tracing infrastructure: Jaeger All-in-One via Helm (not OLM).
+# Required by tracing tests in the raw and LLMISvc E2E suites (OTLP :4317, Query :16686).
+if [[ "${1:-}" == *tracing* || "${1:-}" == "raw" ]]; then
+  echo "Setting up Jaeger (Helm) for tracing e2e..."
   "${SCRIPT_DIR}/infra/deploy.jaeger.sh"
 fi
 
