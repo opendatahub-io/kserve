@@ -1,0 +1,13 @@
+# The upstream presets pin runAsUser on the vLLM container because the upstream
+# image declares no USER. On OpenShift the SCC assigns the UID from the
+# namespace range and rejects a fixed UID outside it, so the pod is never
+# created. The test ops fail the build if the container moves or the value
+# changes upstream, so this is revisited instead of silently missing.
+- op: test
+  path: /spec/template/containers/1/name
+  value: main
+- op: test
+  path: /spec/template/containers/1/securityContext/runAsUser
+  value: 2000
+- op: remove
+  path: /spec/template/containers/1/securityContext/runAsUser

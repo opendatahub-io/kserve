@@ -69,7 +69,7 @@ func (f *fakeAPIServerClient) Get(_ context.Context, _ client.ObjectKey, obj cli
 	if f.obj == nil {
 		return apierrors.NewNotFound(schema.GroupResource{Group: "config.openshift.io", Resource: "apiservers"}, "cluster")
 	}
-	*(obj.(*configv1.APIServer)) = *f.obj
+	*obj.(*configv1.APIServer) = *f.obj
 	return nil
 }
 

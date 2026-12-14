@@ -16,10 +16,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package main
+package inferenceservice
 
-import ctrl "sigs.k8s.io/controller-runtime"
+import "sigs.k8s.io/controller-runtime/pkg/client"
 
-// customizeManagerOptions is a hook for distribution-specific manager configuration
-// such as adding extra cache watches or modifying controller options.
-func customizeManagerOptions(_ *ctrl.Options) error { return nil }
+func distroClientCacheBypasses() []client.Object {
+	return nil
+}

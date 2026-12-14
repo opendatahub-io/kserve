@@ -1,5 +1,4 @@
-FROM registry.access.redhat.com/ubi9/go-toolset:1.26 AS builder
-ENV GOTOOLCHAIN=auto
+FROM golang:1.27.4
 
 RUN apt-get update && apt-get -y upgrade && apt-get -y install git
 

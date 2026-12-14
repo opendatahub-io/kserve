@@ -37,11 +37,11 @@ func TestODHS3Secret(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "s3-secret",
 					Annotations: map[string]string{
-						InferenceServiceS3SecretEndpointAnnotation: "s3.aws.com",
+						InferenceServiceS3SecretEndpointAnnotation: "objectstore.example.test",
 					},
 				},
 				Data: map[string][]byte{
-					constants.ODHS3Endpoint: []byte("odh-s3.aws.com"),
+					constants.ODHS3Endpoint: []byte("odh-objectstore.example.test"),
 				},
 			},
 			expected: []corev1.EnvVar{
@@ -69,11 +69,11 @@ func TestODHS3Secret(t *testing.T) {
 				},
 				{
 					Name:  S3Endpoint,
-					Value: "odh-s3.aws.com",
+					Value: "odh-objectstore.example.test",
 				},
 				{
 					Name:  AWSEndpointUrl,
-					Value: "https://odh-s3.aws.com",
+					Value: "https://odh-objectstore.example.test",
 				},
 			},
 		},
@@ -83,11 +83,11 @@ func TestODHS3Secret(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "s3-secret",
 					Annotations: map[string]string{
-						InferenceServiceS3SecretEndpointAnnotation: "s3.aws.com",
+						InferenceServiceS3SecretEndpointAnnotation: "objectstore.example.test",
 					},
 				},
 				Data: map[string][]byte{
-					constants.ODHS3Endpoint: []byte("https://odh-s3.aws.com"),
+					constants.ODHS3Endpoint: []byte("https://odh-objectstore.example.test"),
 					S3UseHttps:              []byte("0"),
 					S3VerifySSL:             []byte("1"),
 				},
@@ -121,11 +121,11 @@ func TestODHS3Secret(t *testing.T) {
 				},
 				{
 					Name:  S3Endpoint,
-					Value: "odh-s3.aws.com",
+					Value: "odh-objectstore.example.test",
 				},
 				{
 					Name:  AWSEndpointUrl,
-					Value: "https://odh-s3.aws.com",
+					Value: "https://odh-objectstore.example.test",
 				},
 				{
 					Name:  S3VerifySSL,

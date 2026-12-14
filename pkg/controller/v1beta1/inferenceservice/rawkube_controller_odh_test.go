@@ -1305,20 +1305,32 @@ var _ = Describe("v1beta1 inference service controller", func() {
 	})
 	Context("When updating ISVC envs", func() {
 		It("Should reconcile the deployment if isvc envs are updated", func() {
-			defaultEnvs := []corev1.EnvVar{
+			newEnvs := []corev1.EnvVar{
 				{
+					Name:  "newEnv1",
+					Value: "newValue1",
+				},
+				{
+					Name:  "newEnv2",
+					Value: "delete",
+				},
+			}
+
+			defaultEnvs := make([]corev1.EnvVar, 0, 3+len(newEnvs))
+			defaultEnvs = append(defaultEnvs,
+				corev1.EnvVar{
 					Name:  "env1",
 					Value: "val1",
 				},
-				{
+				corev1.EnvVar{
 					Name:  "env2",
 					Value: "val2",
 				},
-				{
+				corev1.EnvVar{
 					Name:  "env3",
 					Value: "val3",
 				},
-			}
+			)
 
 			// Create configmap
 			configMap := createInferenceServiceConfigMap(configs)
@@ -1379,17 +1391,6 @@ var _ = Describe("v1beta1 inference service controller", func() {
 			Expect(deployed1.Spec.Template.Spec.Containers[0].Env).To(ContainElements(defaultEnvs))
 
 			// Now, update the isvc with new env
-			newEnvs := []corev1.EnvVar{
-				{
-					Name:  "newEnv1",
-					Value: "newValue1",
-				},
-				{
-					Name:  "newEnv2",
-					Value: "delete",
-				},
-			}
-
 			// Update the isvc to add new envs
 			fmt.Fprintln(GinkgoWriter, "### Adding new envs")
 			isvcUpdated1 := &v1beta1.InferenceService{}
@@ -6210,7 +6211,25 @@ var _ = Describe("v1beta1 inference service controller", func() {
 					},
 				},
 			}
+			// Path-based rules live on a separate shared-domain HTTPRoute.
+			expectedToplevelHttpRoute.Spec.Hostnames = expectedToplevelHttpRoute.Spec.Hostnames[:2]
+			expectedToplevelHttpRoute.Spec.Rules = expectedToplevelHttpRoute.Spec.Rules[:1]
 			Expect(actualToplevelHttpRoute.Spec).To(BeComparableTo(expectedToplevelHttpRoute.Spec))
+
+			// Check the path-based route separately on the shared ingress domain.
+			actualPathHttpRoute := &gwapiv1.HTTPRoute{}
+			Eventually(func() error {
+				return k8sClient.Get(context.TODO(), types.NamespacedName{
+					Name:      constants.PathBasedHTTPRouteName(serviceKey.Name),
+					Namespace: serviceKey.Namespace,
+				}, actualPathHttpRoute)
+			}, timeout, interval).Should(Succeed())
+			Expect(actualPathHttpRoute.Spec).To(BeComparableTo(expectedPathHTTPRouteSpecODH(kserveGateway, serviceKey, prefixUrlPath, "example.com",
+				predictorServiceKey.Name, "30s", nil)))
+			pathRouteOwner := metav1.GetControllerOf(actualPathHttpRoute)
+			Expect(pathRouteOwner).NotTo(BeNil())
+			Expect(pathRouteOwner.Kind).To(Equal("InferenceService"))
+			Expect(pathRouteOwner.Name).To(Equal(serviceKey.Name))
 
 			actualPredictorHttpRoute := &gwapiv1.HTTPRoute{}
 			Eventually(func() error {
@@ -6313,6 +6332,8 @@ var _ = Describe("v1beta1 inference service controller", func() {
 			Expect(k8sClient.Status().Update(context.Background(), actualPredictorHttpRoute)).NotTo(HaveOccurred())
 			actualToplevelHttpRoute.Status = httpRouteStatus
 			Expect(k8sClient.Status().Update(context.Background(), actualToplevelHttpRoute)).NotTo(HaveOccurred())
+			actualPathHttpRoute.Status = httpRouteStatus
+			Expect(k8sClient.Status().Update(context.Background(), actualPathHttpRoute)).NotTo(HaveOccurred())
 
 			// verify if InferenceService status is updated
 			expectedIsvcStatus := getExpectedIsvcStatusODH(serviceKey, "http", "raw-foo-path-default.example.com",
@@ -6890,7 +6911,25 @@ var _ = Describe("v1beta1 inference service controller", func() {
 					},
 				},
 			}
+			// Path-based rules live on a separate shared-domain HTTPRoute.
+			expectedToplevelHttpRoute.Spec.Hostnames = expectedToplevelHttpRoute.Spec.Hostnames[:2]
+			expectedToplevelHttpRoute.Spec.Rules = expectedToplevelHttpRoute.Spec.Rules[:1]
 			Expect(actualToplevelHttpRoute.Spec).To(BeComparableTo(expectedToplevelHttpRoute.Spec))
+
+			// Check the path-based route separately on the shared ingress domain.
+			actualPathHttpRoute := &gwapiv1.HTTPRoute{}
+			Eventually(func() error {
+				return k8sClient.Get(context.TODO(), types.NamespacedName{
+					Name:      constants.PathBasedHTTPRouteName(serviceKey.Name),
+					Namespace: serviceKey.Namespace,
+				}, actualPathHttpRoute)
+			}, timeout, interval).Should(Succeed())
+			Expect(actualPathHttpRoute.Spec).To(BeComparableTo(expectedPathHTTPRouteSpecODH(kserveGateway, serviceKey, prefixUrlPath, "example.com",
+				transformerServiceKey.Name, "30s", nil)))
+			pathRouteOwner := metav1.GetControllerOf(actualPathHttpRoute)
+			Expect(pathRouteOwner).NotTo(BeNil())
+			Expect(pathRouteOwner.Kind).To(Equal("InferenceService"))
+			Expect(pathRouteOwner.Name).To(Equal(serviceKey.Name))
 
 			actualPredictorHttpRoute := &gwapiv1.HTTPRoute{}
 			Eventually(func() error {
@@ -7067,6 +7106,8 @@ var _ = Describe("v1beta1 inference service controller", func() {
 			Expect(k8sClient.Status().Update(context.Background(), actualTransformerHttpRoute)).NotTo(HaveOccurred())
 			actualToplevelHttpRoute.Status = httpRouteStatus
 			Expect(k8sClient.Status().Update(context.Background(), actualToplevelHttpRoute)).NotTo(HaveOccurred())
+			actualPathHttpRoute.Status = httpRouteStatus
+			Expect(k8sClient.Status().Update(context.Background(), actualPathHttpRoute)).NotTo(HaveOccurred())
 
 			// verify if InferenceService status is updated
 			// TODO update
@@ -7737,7 +7778,25 @@ var _ = Describe("v1beta1 inference service controller", func() {
 					},
 				},
 			}
+			// Path-based rules live on a separate shared-domain HTTPRoute.
+			expectedToplevelHttpRoute.Spec.Hostnames = expectedToplevelHttpRoute.Spec.Hostnames[:2]
+			expectedToplevelHttpRoute.Spec.Rules = expectedToplevelHttpRoute.Spec.Rules[:2]
 			Expect(actualToplevelHttpRoute.Spec).To(BeComparableTo(expectedToplevelHttpRoute.Spec))
+
+			// Check the path-based route separately on the shared ingress domain.
+			actualPathHttpRoute := &gwapiv1.HTTPRoute{}
+			Eventually(func() error {
+				return k8sClient.Get(context.TODO(), types.NamespacedName{
+					Name:      constants.PathBasedHTTPRouteName(serviceKey.Name),
+					Namespace: serviceKey.Namespace,
+				}, actualPathHttpRoute)
+			}, timeout, interval).Should(Succeed())
+			Expect(actualPathHttpRoute.Spec).To(BeComparableTo(expectedPathHTTPRouteSpecODH(kserveGateway, serviceKey, prefixUrlPath, "example.com",
+				predictorServiceKey.Name, "60s", &expectedPathExplainerODH{serviceName: explainerServiceKey.Name, modelName: serviceKey.Name, timeout: "30s"})))
+			pathRouteOwner := metav1.GetControllerOf(actualPathHttpRoute)
+			Expect(pathRouteOwner).NotTo(BeNil())
+			Expect(pathRouteOwner.Kind).To(Equal("InferenceService"))
+			Expect(pathRouteOwner.Name).To(Equal(serviceKey.Name))
 
 			actualPredictorHttpRoute := &gwapiv1.HTTPRoute{}
 			Eventually(func() error {
@@ -7914,6 +7973,8 @@ var _ = Describe("v1beta1 inference service controller", func() {
 			Expect(k8sClient.Status().Update(context.Background(), actualExplainerHttpRoute)).NotTo(HaveOccurred())
 			actualToplevelHttpRoute.Status = httpRouteStatus
 			Expect(k8sClient.Status().Update(context.Background(), actualToplevelHttpRoute)).NotTo(HaveOccurred())
+			actualPathHttpRoute.Status = httpRouteStatus
+			Expect(k8sClient.Status().Update(context.Background(), actualPathHttpRoute)).NotTo(HaveOccurred())
 
 			// verify if InferenceService status is updated
 			expectedIsvcStatus := getExpectedIsvcStatusODH(serviceKey, "http", "raw-foo-exp-path-default.example.com",
@@ -11688,4 +11749,100 @@ func verifyGPUResourceSizeDeployment(actualDefaultDeployment *appsv1.Deployment,
 	// worker node deployment
 	Expect(actualWorkerDeployment.Spec.Template.Spec.Containers[0].Resources.Limits[workerGpuResourceType]).Should(Equal(workerGpuResourceQuantity))
 	Expect(actualWorkerDeployment.Spec.Template.Spec.Containers[0].Resources.Requests[workerGpuResourceType]).Should(Equal(workerGpuResourceQuantity))
+}
+
+type expectedPathExplainerODH struct {
+	serviceName string
+	modelName   string
+	timeout     string
+}
+
+func expectedPathHTTPRouteSpecODH(gateway, serviceKey types.NamespacedName, pathPrefix, ingressDomain, backendName, backendTimeout string,
+	explainer *expectedPathExplainerODH,
+) gwapiv1.HTTPRouteSpec {
+	headerFilter := gwapiv1.HTTPRouteFilter{
+		Type: gwapiv1.HTTPRouteFilterRequestHeaderModifier,
+		RequestHeaderModifier: &gwapiv1.HTTPHeaderFilter{
+			Set: []gwapiv1.HTTPHeader{
+				{Name: constants.IsvcNameHeader, Value: serviceKey.Name},
+				{Name: constants.IsvcNamespaceHeader, Value: serviceKey.Namespace},
+			},
+		},
+	}
+	backendRefs := func(name string) []gwapiv1.HTTPBackendRef {
+		return []gwapiv1.HTTPBackendRef{{
+			BackendRef: gwapiv1.BackendRef{
+				BackendObjectReference: gwapiv1.BackendObjectReference{
+					Group:     (*gwapiv1.Group)(ptr.To("")),
+					Kind:      ptr.To(gwapiv1.Kind(constants.ServiceKind)),
+					Name:      gwapiv1.ObjectName(name),
+					Namespace: (*gwapiv1.Namespace)(ptr.To(serviceKey.Namespace)),
+					Port:      ptr.To(int32(constants.CommonDefaultHttpPort)),
+				},
+				Weight: ptr.To(int32(1)),
+			},
+		}}
+	}
+
+	rules := make([]gwapiv1.HTTPRouteRule, 0, 2)
+	if explainer != nil {
+		explainPath := constants.PathBasedExplainPath(explainer.modelName)
+		rules = append(rules, gwapiv1.HTTPRouteRule{
+			Matches: []gwapiv1.HTTPRouteMatch{{
+				Path: &gwapiv1.HTTPPathMatch{
+					Type:  ptr.To(gwapiv1.PathMatchExact),
+					Value: ptr.To(pathPrefix + explainPath),
+				},
+			}},
+			Filters: []gwapiv1.HTTPRouteFilter{
+				headerFilter,
+				{
+					Type: gwapiv1.HTTPRouteFilterURLRewrite,
+					URLRewrite: &gwapiv1.HTTPURLRewriteFilter{
+						Path: &gwapiv1.HTTPPathModifier{
+							Type:            gwapiv1.FullPathHTTPPathModifier,
+							ReplaceFullPath: ptr.To(explainPath),
+						},
+					},
+				},
+			},
+			BackendRefs: backendRefs(explainer.serviceName),
+			Timeouts:    &gwapiv1.HTTPRouteTimeouts{Request: ptr.To(gwapiv1.Duration(explainer.timeout))},
+		})
+	}
+	rules = append(rules, gwapiv1.HTTPRouteRule{
+		Matches: []gwapiv1.HTTPRouteMatch{{
+			Path: &gwapiv1.HTTPPathMatch{
+				Type:  ptr.To(gwapiv1.PathMatchPathPrefix),
+				Value: ptr.To(pathPrefix),
+			},
+		}},
+		Filters: []gwapiv1.HTTPRouteFilter{
+			headerFilter,
+			{
+				Type: gwapiv1.HTTPRouteFilterURLRewrite,
+				URLRewrite: &gwapiv1.HTTPURLRewriteFilter{
+					Path: &gwapiv1.HTTPPathModifier{
+						Type:               gwapiv1.PrefixMatchHTTPPathModifier,
+						ReplacePrefixMatch: ptr.To("/"),
+					},
+				},
+			},
+		},
+		BackendRefs: backendRefs(backendName),
+		Timeouts:    &gwapiv1.HTTPRouteTimeouts{Request: ptr.To(gwapiv1.Duration(backendTimeout))},
+	})
+
+	return gwapiv1.HTTPRouteSpec{
+		Hostnames: []gwapiv1.Hostname{gwapiv1.Hostname(ingressDomain)},
+		Rules:     rules,
+		CommonRouteSpec: gwapiv1.CommonRouteSpec{
+			ParentRefs: []gwapiv1.ParentReference{{
+				Name:      gwapiv1.ObjectName(gateway.Name),
+				Kind:      ptr.To(gwapiv1.Kind(constants.GatewayKind)),
+				Group:     (*gwapiv1.Group)(&gwapiv1.GroupVersion.Group),
+				Namespace: ptr.To(gwapiv1.Namespace(gateway.Namespace)),
+			}},
+		},
+	}
 }

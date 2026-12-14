@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	. "github.com/onsi/gomega"
+	"github.com/opendatahub-io/odh-platform-utilities/api/common"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -915,6 +917,30 @@ func TestModelCacheCutoverRejectsStaticTargetAnnotationWithOldClaim(t *testing.T
 	}
 	if err := r.Get(context.Background(), client.ObjectKeyFromObject(pvc), &corev1.PersistentVolumeClaim{}); err != nil {
 		t.Fatalf("old static PVC was removed before rejecting target annotation: %v", err)
+	}
+}
+
+func TestModelCacheCutoverResumesResizeWithoutTargetPVC(t *testing.T) {
+	for _, annotation := range []string{"", modelCacheNamespace} {
+		t.Run("claim namespace="+annotation, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := context.Background()
+			cr := testKserveWithModelCache(common.Managed, "100Gi", nil)
+			storage, err := buildModelCacheResources(cr, modelCacheNamespace)
+			g.Expect(err).NotTo(HaveOccurred())
+			pv := &corev1.PersistentVolume{}
+			g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(storage[0].Object, pv)).To(Succeed())
+			pv.Labels = map[string]string{odhLabels.PlatformPartOf: KserveComponentName}
+			pv.Annotations[modelCacheClaimNamespaceAnnotation] = annotation
+			pv.Spec.ClaimRef = &corev1.ObjectReference{Namespace: modelCacheNamespace, Name: modelCachePVCName, UID: "removed-pvc"}
+			r := newReconcilerWithFakeClient(pv)
+			*cr.Spec.ModelCache.CacheSize = resource.MustParse("200Gi")
+			g.Expect(r.removeOldStaticVolume(ctx, "test-ns")).To(Succeed())
+			g.Expect(r.Get(ctx, client.ObjectKeyFromObject(pv), pv)).To(Succeed())
+			g.Expect(r.prepareModelCacheResize(ctx, cr)).To(MatchError(ContainSubstring("storage " + modelCachePVName)))
+			g.Expect(r.Get(ctx, client.ObjectKeyFromObject(pv), pv)).To(MatchError(apierrors.IsNotFound, "NotFound"))
+			g.Expect(r.prepareModelCacheResize(ctx, cr)).To(Succeed())
+		})
 	}
 }
 
