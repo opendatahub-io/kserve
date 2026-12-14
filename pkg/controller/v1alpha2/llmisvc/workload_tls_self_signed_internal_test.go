@@ -201,8 +201,7 @@ func TestReconcileSelfSignedCertsSecretKeyRotation(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			generations := 0
-			testObjects := []client.Object{llmSvc}
-			testObjects = append(testObjects, workloadTLSCertTestObjects(t)...)
+			testObjects := append([]client.Object{llmSvc}, workloadTLSCertTestObjects(t)...)
 			r := &LLMISVCReconciler{
 				Client:        fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).WithObjects(testObjects...).Build(),
 				EventRecorder: record.NewFakeRecorder(10),
