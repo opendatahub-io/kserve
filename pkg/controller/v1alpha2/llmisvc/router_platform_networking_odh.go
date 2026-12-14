@@ -316,7 +316,10 @@ func (r *LLMISVCReconciler) expectedIstioDestinationRuleForShadowService(ctx con
 func (r *LLMISVCReconciler) expectedIstioDestinationRuleForWorkload(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) *istioapi.DestinationRule {
 	hostname := network.GetServiceHostname(kmeta.ChildName(llmSvc.GetName(), "-kserve-workload-svc"), llmSvc.GetNamespace())
 
-	tlsSettings := newIstioTlsSettings(llmSvcHasTlsRotationEnabled(llmSvc), hostname)
+	// Verification asserts the workload Service name through SNI, which every workload
+	// certificate carries (see collectDNSNames), so it does not depend on the pod having
+	// reloaded a reissued certificate.
+	tlsSettings := newIstioTlsSettings(true, hostname)
 
 	dr := &istioapi.DestinationRule{
 		ObjectMeta: metav1.ObjectMeta{

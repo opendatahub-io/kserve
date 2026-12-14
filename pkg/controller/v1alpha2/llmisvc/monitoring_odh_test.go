@@ -22,6 +22,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -36,7 +37,6 @@ import (
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	"github.com/kserve/kserve/pkg/constants"
-	"github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc"
 	. "github.com/kserve/kserve/pkg/controller/v1alpha2/llmisvc/fixture"
 )
 
@@ -318,56 +318,29 @@ var _ = Describe("Scheduler ServiceMonitor", func() {
 
 var _ = Describe("PodMonitor TLS configuration", func() {
 	// Each It block creates its own namespace for full isolation.
-	// TLS configuration is driven by llmSvcHasTlsRotationEnabled / sidecarTlsRotationEnabled
-	// and is observed via the InsecureSkipVerify and CA fields on the PodMonitor.
+	// The engine scrape always verifies: it asserts the workload Service name
+	// through ServerName, which every workload certificate carries, so the
+	// configuration no longer depends on whether the pod can reload a reissued
+	// certificate. The CA comes from the cluster service-CA bundle.
 
-	It("should use rotation-enabled config when Spec.Template is nil and no sidecar", func(ctx SpecContext) {
-		svcName := "tls-cfg-nil-template"
-		testNs := NewTestNamespace(ctx, envTest)
-
-		llmSvc := LLMInferenceService(svcName,
-			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
-			WithModelURI("hf://facebook/opt-125m"),
-			// Spec.Template intentionally omitted — nil triggers the FIPS-safe fallback.
-		)
-		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
-		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
-
-		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
+	expectVerifiedScrape := func(pm *monitoringv1.PodMonitor, svcName, namespace string) {
+		GinkgoHelper()
 		endpoint := pm.Spec.PodMetricsEndpoints[0]
 		Expect(endpoint.Scheme).To(HaveValue(Equal(monitoringv1.Scheme("https"))))
-		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
+
+		tlsCfg := endpoint.TLSConfig
 		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeFalse()))
-		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
-		Expect(tlsCfg.CA.Secret.Name).To(Equal(kmeta.ChildName(svcName, "-kserve-self-signed-certs")))
-	})
+		Expect(tlsCfg.ServerName).To(HaveValue(Equal(
+			fmt.Sprintf("%s.%s.svc", kmeta.ChildName(svcName, "-kserve-workload-svc"), namespace))),
+			"the asserted name must be a SAN on every workload certificate, independent of the pod IP")
+		Expect(tlsCfg.CA.Secret).To(BeNil(), "the per-service secret only holds the CA of the latest certificate")
+		Expect(tlsCfg.CA.ConfigMap).ToNot(BeNil())
+		Expect(tlsCfg.CA.ConfigMap.Name).To(Equal(constants.OpenShiftServiceCaConfigMapName))
+		Expect(tlsCfg.CA.ConfigMap.Key).To(Equal(constants.ServiceCaBundleCertFile))
+	}
 
-	It("should use rotation-enabled config (FIPS fallback) when main container is absent", func(ctx SpecContext) {
-		svcName := "tls-cfg-no-main"
-		testNs := NewTestNamespace(ctx, envTest)
-
-		llmSvc := LLMInferenceService(svcName,
-			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
-			WithModelURI("hf://facebook/opt-125m"),
-			WithTemplate(&corev1.PodSpec{
-				Containers: []corev1.Container{{
-					Name:  "not-main",
-					Image: "test-image:latest",
-				}},
-			}),
-		)
-		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
-		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
-
-		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
-		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
-		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeFalse()))
-		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
-		Expect(tlsCfg.CA.Secret.Name).To(Equal(kmeta.ChildName(svcName, "-kserve-self-signed-certs")))
-	})
-
-	It("should set InsecureSkipVerify=false and CA when flag is present — bare form", func(ctx SpecContext) {
-		svcName := "tls-cfg-flag-bare"
+	It("should verify against the Service name and the service-CA bundle", func(ctx SpecContext) {
+		svcName := "tls-cfg-verified"
 		testNs := NewTestNamespace(ctx, envTest)
 
 		llmSvc := LLMInferenceService(svcName,
@@ -383,84 +356,22 @@ var _ = Describe("PodMonitor TLS configuration", func() {
 		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
 		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
 
-		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
-		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
-		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeFalse()))
-		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
-		Expect(tlsCfg.CA.Secret.Name).To(Equal(kmeta.ChildName(svcName, "-kserve-self-signed-certs")))
+		expectVerifiedScrape(waitForPerServicePodMonitor(ctx, svcName, testNs.Name), svcName, testNs.Name)
 	})
 
-	It("should set InsecureSkipVerify=false and CA when flag is present — =true form", func(ctx SpecContext) {
-		svcName := "tls-cfg-flag-eq-true"
-		testNs := NewTestNamespace(ctx, envTest)
-
-		llmSvc := LLMInferenceService(svcName,
-			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
-			WithModelURI("hf://facebook/opt-125m"),
-			WithTemplate(&corev1.PodSpec{
-				Containers: []corev1.Container{{
-					Name:    "main",
-					Command: []string{"vllm", "--enable-ssl-refresh=true"},
-				}},
-			}),
-		)
-		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
-		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
-
-		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
-		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
-		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeFalse()))
-		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
-	})
-
-	It("should set InsecureSkipVerify=false with the gated SSL_REFRESH_ARGS assignment form", func(ctx SpecContext) {
-		svcName := "tls-cfg-ssl-refresh-args-form"
-		testNs := NewTestNamespace(ctx, envTest)
-
-		// Mirrors the launch script after the Rust-frontend template gating
-		// (kserve/kserve#6851): the flag is assigned to a variable instead of
-		// appearing as a bare argument in the launch line. The Python frontend
-		// keeps the assignment, so rotation must still be detected.
-		script := "SSL_REFRESH_ARGS=\"--enable-ssl-refresh\"\n" +
-			"case \"$(printf '%s' \"${VLLM_USE_RUST_FRONTEND:-}\" | tr '[:upper:]' '[:lower:]')\" in\n" +
-			"  y|yes|t|true|on|1)\n" +
-			"    SSL_REFRESH_ARGS=\"\"\n" +
-			"    ;;\n" +
-			"esac\n" +
-			"eval \"exec vllm serve /mnt/models \\\n" +
-			"              ${SSL_REFRESH_ARGS} \\\n"
-
-		llmSvc := LLMInferenceService(svcName,
-			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
-			WithModelURI("hf://facebook/opt-125m"),
-			WithTemplate(&corev1.PodSpec{
-				Containers: []corev1.Container{{
-					Name:    "main",
-					Command: []string{"/bin/bash", "-c", script},
-				}},
-			}),
-		)
-		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
-		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
-
-		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
-		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
-		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeFalse()))
-		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
-		Expect(tlsCfg.CA.Secret.Name).To(Equal(kmeta.ChildName(svcName, "-kserve-self-signed-certs")))
-	})
-
-	It("should set InsecureSkipVerify=true when Rust frontend is selected even if flag is present", func(ctx SpecContext) {
+	It("should verify the same way when the engine runs the vLLM Rust frontend", func(ctx SpecContext) {
 		svcName := "tls-cfg-rust-frontend"
 		testNs := NewTestNamespace(ctx, envTest)
 
+		// The Rust frontend does not implement certificate hot-reload, which used
+		// to downgrade the scrape to InsecureSkipVerify. Asserting the Service
+		// name instead makes the frontend irrelevant here.
 		llmSvc := LLMInferenceService(svcName,
 			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
 			WithModelURI("hf://facebook/opt-125m"),
 			WithTemplate(&corev1.PodSpec{
 				Containers: []corev1.Container{{
-					Name:    "main",
-					Command: []string{"vllm", "--enable-ssl-refresh"},
+					Name: "main",
 					Env: []corev1.EnvVar{{
 						Name:  "VLLM_USE_RUST_FRONTEND",
 						Value: "1",
@@ -471,109 +382,18 @@ var _ = Describe("PodMonitor TLS configuration", func() {
 		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
 		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
 
-		// The Rust frontend rejects --enable-ssl-refresh at startup, so the launch
-		// script drops the flag at runtime; rotation must be treated as unavailable
-		// even though the literal flag text is still present in the command.
-		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
-		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
-		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeTrue()))
-		Expect(tlsCfg.CA.Secret).To(BeNil())
-		Expect(tlsCfg.CA.ConfigMap).To(BeNil())
+		expectVerifiedScrape(waitForPerServicePodMonitor(ctx, svcName, testNs.Name), svcName, testNs.Name)
 	})
 
-	It("should keep rotation-enabled config when VLLM_USE_RUST_FRONTEND is explicitly disabled", func(ctx SpecContext) {
-		svcName := "tls-cfg-rust-frontend-off"
+	It("should verify the same way for a routing sidecar of any version", func(ctx SpecContext) {
+		svcName := "tls-cfg-sidecar"
 		testNs := NewTestNamespace(ctx, envTest)
 
 		llmSvc := LLMInferenceService(svcName,
 			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
 			WithModelURI("hf://facebook/opt-125m"),
-			WithTemplate(&corev1.PodSpec{
-				Containers: []corev1.Container{{
-					Name:    "main",
-					Command: []string{"vllm", "--enable-ssl-refresh"},
-					Env: []corev1.EnvVar{{
-						Name:  "VLLM_USE_RUST_FRONTEND",
-						Value: "0",
-					}},
-				}},
-			}),
-		)
-		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
-		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
-
-		// VLLM_USE_RUST_FRONTEND=0 keeps the Python frontend: rotation works.
-		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
-		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
-		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeFalse()))
-		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
-		Expect(tlsCfg.CA.Secret.Name).To(Equal(kmeta.ChildName(svcName, "-kserve-self-signed-certs")))
-	})
-
-	It("should set InsecureSkipVerify=true when sidecar present but no version annotation", func(ctx SpecContext) {
-		svcName := "tls-cfg-sidecar-no-ver"
-		testNs := NewTestNamespace(ctx, envTest)
-
-		llmSvc := LLMInferenceService(svcName,
-			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
-			WithModelURI("hf://facebook/opt-125m"),
-			WithTemplate(&corev1.PodSpec{
-				InitContainers: []corev1.Container{{
-					Name:  constants.LLMISVCRoutingSidecarContainerName,
-					Image: "test-routing-sidecar:latest",
-					Args:  []string{"--secure-proxy=true"},
-				}},
-			}),
-			// No WithSpecAnnotations — routing-sidecar-version absent.
-		)
-		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
-		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
-
-		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
-		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
-		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeTrue()))
-		Expect(tlsCfg.CA.Secret).To(BeNil())
-		Expect(tlsCfg.CA.ConfigMap).To(BeNil())
-	})
-
-	It("should set InsecureSkipVerify=true when sidecar version is below 0.7.0", func(ctx SpecContext) {
-		svcName := "tls-cfg-sidecar-old-ver"
-		testNs := NewTestNamespace(ctx, envTest)
-
-		llmSvc := LLMInferenceService(svcName,
-			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
-			WithModelURI("hf://facebook/opt-125m"),
-			WithSpecAnnotations(map[string]string{
-				"llm-d.ai/routing-sidecar-version": "0.6.9", // one patch below llmisvc.SidecarCertRotationMinVersionStr
-			}),
-			WithTemplate(&corev1.PodSpec{
-				InitContainers: []corev1.Container{{
-					Name:  constants.LLMISVCRoutingSidecarContainerName,
-					Image: "test-routing-sidecar:latest",
-					Args:  []string{"--secure-proxy=true"},
-				}},
-			}),
-		)
-		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
-		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
-
-		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
-		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
-		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeTrue()))
-		Expect(tlsCfg.CA.Secret).To(BeNil())
-		Expect(tlsCfg.CA.ConfigMap).To(BeNil())
-	})
-
-	It("should set InsecureSkipVerify=true when sidecar version meets minimum but --secure-proxy=false", func(ctx SpecContext) {
-		svcName := "tls-cfg-sidecar-flag-false"
-		testNs := NewTestNamespace(ctx, envTest)
-
-		llmSvc := LLMInferenceService(svcName,
-			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
-			WithModelURI("hf://facebook/opt-125m"),
-			WithSpecAnnotations(map[string]string{
-				"llm-d.ai/routing-sidecar-version": llmisvc.SidecarCertRotationMinVersionStr,
-			}),
+			// No routing-sidecar-version annotation: previously the trigger for
+			// InsecureSkipVerify, now irrelevant.
 			WithTemplate(&corev1.PodSpec{
 				InitContainers: []corev1.Container{{
 					Name:  constants.LLMISVCRoutingSidecarContainerName,
@@ -585,39 +405,21 @@ var _ = Describe("PodMonitor TLS configuration", func() {
 		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
 		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
 
-		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
-		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
-		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeTrue()))
-		Expect(tlsCfg.CA.Secret).To(BeNil())
-		Expect(tlsCfg.CA.ConfigMap).To(BeNil())
+		expectVerifiedScrape(waitForPerServicePodMonitor(ctx, svcName, testNs.Name), svcName, testNs.Name)
 	})
 
-	It("should set InsecureSkipVerify=false and CA when sidecar version meets minimum and --secure-proxy=true", func(ctx SpecContext) {
-		svcName := "tls-cfg-sidecar-both-pass"
+	It("should verify the same way when Spec.Template is absent", func(ctx SpecContext) {
+		svcName := "tls-cfg-nil-template"
 		testNs := NewTestNamespace(ctx, envTest)
 
 		llmSvc := LLMInferenceService(svcName,
 			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
 			WithModelURI("hf://facebook/opt-125m"),
-			WithSpecAnnotations(map[string]string{
-				"llm-d.ai/routing-sidecar-version": llmisvc.SidecarCertRotationMinVersionStr,
-			}),
-			WithTemplate(&corev1.PodSpec{
-				InitContainers: []corev1.Container{{
-					Name:  constants.LLMISVCRoutingSidecarContainerName,
-					Image: "test-routing-sidecar:latest",
-					Args:  []string{"--secure-proxy=true"},
-				}},
-			}),
 		)
 		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
 		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
 
-		pm := waitForPerServicePodMonitor(ctx, svcName, testNs.Name)
-		tlsCfg := pm.Spec.PodMetricsEndpoints[0].TLSConfig
-		Expect(tlsCfg.InsecureSkipVerify).To(HaveValue(BeFalse()))
-		Expect(tlsCfg.CA.Secret).ToNot(BeNil())
-		Expect(tlsCfg.CA.Secret.Name).To(Equal(kmeta.ChildName(svcName, "-kserve-self-signed-certs")))
+		expectVerifiedScrape(waitForPerServicePodMonitor(ctx, svcName, testNs.Name), svcName, testNs.Name)
 	})
 })
 

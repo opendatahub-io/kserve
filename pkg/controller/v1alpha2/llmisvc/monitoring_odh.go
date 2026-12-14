@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
+	"github.com/kserve/kserve/pkg/constants"
 	"github.com/kserve/kserve/pkg/utils"
 )
 
@@ -322,9 +323,15 @@ func (r *LLMISVCReconciler) expectedMetricsReaderClusterRoleBinding(llmSvc *v1al
 // enableTLS mirrors enableLLMInferenceServiceTLS from the KServe configmap, which is what
 // decides whether the preset renders --ssl-certfile onto the engine. When it is false the
 // endpoint scrapes plain http and carries no tlsConfig at all; when true the scheme is https
-// and verification is gated on llmSvcHasTlsRotationEnabled. In that gated case InsecureSkipVerify
-// is true and the CA field is omitted — Prometheus ignores it when verification is skipped, and
-// the secret may not exist.
+// and the scrape always verifies the certificate.
+//
+// Verification asserts ServerName rather than the pod IP the scrape connects to. Every
+// workload certificate carries the workload Service name (see collectDNSNames), while the
+// pod IP is only present once the certificate has been reissued and reloaded after the pod
+// got its address — so asserting the Service name keeps verification independent of
+// certificate rotation. The CA comes from the cluster service-CA bundle that OpenShift
+// maintains in every namespace, not from the per-service secret, which only holds the CA
+// that signed the most recent certificate and so breaks across a CA rotation.
 func (r *LLMISVCReconciler) expectedVLLMEngineMonitor(llmSvc *v1alpha2.LLMInferenceService, enableTLS bool, relabelConfigs ...monitoringv1.RelabelConfig) (*monitoringv1.PodMonitor, error) {
 	metricsPort := int32(8000)
 	nameSuffix := "-kserve-llmisvc-engine-default"
@@ -338,19 +345,18 @@ func (r *LLMISVCReconciler) expectedVLLMEngineMonitor(llmSvc *v1alpha2.LLMInfere
 	}
 	if enableTLS {
 		endpoint.Scheme = ptr.To(monitoringv1.Scheme("https"))
-		rotationEnabled := llmSvcHasTlsRotationEnabled(llmSvc)
 		tlsConfig := &monitoringv1.SafeTLSConfig{
-			InsecureSkipVerify: ptr.To(!rotationEnabled),
-		}
-		if rotationEnabled {
-			tlsConfig.CA = monitoringv1.SecretOrConfigMap{
-				Secret: &corev1.SecretKeySelector{
+			InsecureSkipVerify: ptr.To(false),
+			ServerName: ptr.To(fmt.Sprintf("%s.%s.svc",
+				kmeta.ChildName(llmSvc.GetName(), "-kserve-workload-svc"), llmSvc.GetNamespace())),
+			CA: monitoringv1.SecretOrConfigMap{
+				ConfigMap: &corev1.ConfigMapKeySelector{
 					LocalObjectReference: corev1.LocalObjectReference{
-						Name: kmeta.ChildName(llmSvc.GetName(), "-kserve-self-signed-certs"),
+						Name: constants.OpenShiftServiceCaConfigMapName,
 					},
-					Key: "ca.crt",
+					Key: constants.ServiceCaBundleCertFile,
 				},
-			}
+			},
 		}
 		endpoint.HTTPConfigWithProxy = monitoringv1.HTTPConfigWithProxy{
 			HTTPConfig: monitoringv1.HTTPConfig{
