@@ -21,8 +21,10 @@ package llmisvc
 import (
 	"context"
 	"crypto"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -91,7 +93,7 @@ func (r *LLMISVCReconciler) createWorkloadCertificate(ctx context.Context, dnsNa
 			}
 			return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
 		}
-		if stored := parseServingCertificateKey(existingKey); stored != nil {
+		if stored := parseServingCertificateKey(existingKey); stored != nil && canSignWorkloadTLS(stored) {
 			if cert, err := sign(stored); err == nil {
 				return &certBundle{Key: existingKey, Cert: cert, CACert: caCertPEM}, nil
 			}
@@ -115,6 +117,17 @@ func (r *LLMISVCReconciler) createWorkloadCertificate(ctx context.Context, dnsNa
 
 		return &certBundle{Key: keyBytes, Cert: certBytes, CACert: caCertPEM}, nil
 	}
+}
+
+// The service CA signs the certificate, so issuance alone does not establish that
+// the stored workload key can sign a TLS handshake under the active FIPS policy.
+func canSignWorkloadTLS(key *rsa.PrivateKey) bool {
+	if !fips140.Enforced() {
+		return true
+	}
+	digest := sha256.Sum256([]byte("KServe workload TLS key reuse check"))
+	_, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+	return err == nil
 }
 
 // loadCAFromSecret loads a CA certificate and private key from a Kubernetes secret.
