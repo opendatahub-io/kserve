@@ -1,0 +1,81 @@
+name: Branch sync policy
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled, ready_for_review]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: sync-merge-label-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: true
+
+jobs:
+  sync-merge-label:
+    if: github.repository == 'opendatahub-io/kserve'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require a merge commit for branch syncs
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+
+          # Read current labels even if someone reruns an older workflow attempt.
+          repo = os.environ['GITHUB_REPOSITORY']
+          number = os.environ['PR_NUMBER']
+          pr = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/pulls/{number}']))
+          if pr['head']['sha'] != os.environ['EVENT_HEAD']:
+              raise SystemExit('PR head changed; use the check on the current commit.')
+
+          base = pr['base']['ref']
+          if base == 'master':
+              source_repo, source_branch, source_title = 'kserve/kserve', 'upstream-master', r'(?:upstream|kserve)[ /]master'
+          elif base.startswith('release-'):
+              source_repo, source_branch, source_title = repo, 'master', r'(?:odh[ /])?master'
+          else:
+              print('No ODH sync route for this target.')
+              raise SystemExit(0)
+
+          # sync-resolve and the scheduled release sync use these branch names.
+          target = re.escape(base)
+          named_branch = re.fullmatch(rf'(?:sync-|auto-sync/){source_branch}-to-{target}(?:-\d{{8}})?', pr['head']['ref'])
+          # Also recognize manual syncs that name the source and actual target in the title.
+          named_route = re.match(
+              rf'^(?:chore(?:\(sync\))?:\s*)?sync\s+{source_title}\s+'
+              rf'(?:to|into|with)\s+(?:odh[ /])?{target}(?:$|[\s:(])', pr['title'].strip(), re.I,
+          )
+          label = 'tide/merge-method-merge'
+          if label in {entry['name'] for entry in pr['labels']}:
+              print(f'PR has {label}.')
+              raise SystemExit(0)
+
+          def imports_source_history():
+              # Commit objects only: no checkout or execution of code from the PR.
+              with tempfile.TemporaryDirectory() as directory:
+                  def git(*args):
+                      return subprocess.check_output(['git', '-C', directory, *args], text=True)
+
+                  git('init', '--bare', '--quiet')
+                  head, base_sha = pr['head']['sha'], pr['base']['sha']
+                  git('fetch', '--quiet', '--no-tags', '--filter=tree:0', f'https://github.com/{repo}.git', head, base_sha)
+                  git('fetch', '--quiet', '--no-tags', '--filter=tree:0', f'https://github.com/{source_repo}.git',
+                      'refs/heads/master:refs/heads/sync-source')
+                  # Ignore commits the target already contains, even if both sides share them.
+                  incoming = set(git('rev-list', head, '--not', base_sha).splitlines())
+                  upstream = git('rev-list', 'refs/heads/sync-source', '--not', base_sha).splitlines()
+                  return not incoming.isdisjoint(upstream)
+
+          if named_branch or named_route or imports_source_history():
+              print(f'::error::Add the {label} label to this branch sync so Tide preserves the source commits.')
+              raise SystemExit(1)
+          print('No sync name or new source commits found.')
