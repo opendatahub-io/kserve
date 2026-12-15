@@ -7,10 +7,9 @@ import subprocess
 import sys
 
 import pytest
-import yaml
 
 
-WORKFLOW = Path(__file__).parents[2] / ".github/workflows/sync-merge-label.yml"
+SCRIPT = Path(__file__).parents[1] / "check_sync_merge_label.py"
 REPO = "opendatahub-io/kserve"
 LABEL = "tide/merge-method-merge"
 
@@ -133,11 +132,8 @@ def test_sync_policy(
         "title": title,
         "labels": [{"name": name} for name in labels],
     }
-    policy = yaml.safe_load(WORKFLOW.read_text())["jobs"]["sync-merge-label"]["steps"][
-        0
-    ]["run"]
     result = subprocess.run(
-        [sys.executable, "-c", policy],
+        [sys.executable, "-I", str(SCRIPT)],
         text=True,
         capture_output=True,
         env=dict(
