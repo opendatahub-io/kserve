@@ -29,7 +29,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/env"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/kmeta"
@@ -327,14 +326,14 @@ func (r *LLMISVCReconciler) expectedMetricsReaderClusterRoleBinding(llmSvc *v1al
 // is true and the CA field is omitted — Prometheus ignores it when verification is skipped, and
 // the secret may not exist.
 func (r *LLMISVCReconciler) expectedVLLMEngineMonitor(llmSvc *v1alpha2.LLMInferenceService, enableTLS bool, relabelConfigs ...monitoringv1.RelabelConfig) (*monitoringv1.PodMonitor, error) {
-	metricsPort := intstr.FromInt32(8000)
+	metricsPort := int32(8000)
 	nameSuffix := "-kserve-llmisvc-engine-default"
 	if len(relabelConfigs) > 0 {
 		nameSuffix = "-kserve-llmisvc-engine"
 	}
 
 	endpoint := monitoringv1.PodMetricsEndpoint{
-		TargetPort: &metricsPort,
+		PortNumber: &metricsPort,
 		Scheme:     ptr.To(monitoringv1.Scheme("http")),
 	}
 	if enableTLS {
