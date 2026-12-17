@@ -1,0 +1,9 @@
+# Runs the tokenizer render container as non-root so the Deployment is admitted
+# in namespaces that enforce the restricted Pod Security profile. The Red Hat
+# vLLM CPU image set in params.env runs as UID 1001.
+- op: test
+  path: /spec/router/scheduler/tokenizer/template/containers/0/name
+  value: main
+- op: replace
+  path: /spec/router/scheduler/tokenizer/template/containers/0/securityContext/runAsNonRoot
+  value: true
