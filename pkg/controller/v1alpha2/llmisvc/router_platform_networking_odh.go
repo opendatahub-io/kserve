@@ -316,7 +316,17 @@ func (r *LLMISVCReconciler) expectedIstioDestinationRuleForShadowService(ctx con
 func (r *LLMISVCReconciler) expectedIstioDestinationRuleForWorkload(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) *istioapi.DestinationRule {
 	hostname := network.GetServiceHostname(kmeta.ChildName(llmSvc.GetName(), "-kserve-workload-svc"), llmSvc.GetNamespace())
 
-	tlsSettings := newIstioTlsSettings(llmSvcHasTlsRotationEnabled(llmSvc), hostname)
+	// Verification asserts the workload Service name, which every workload certificate
+	// carries (see collectDNSNames), so it does not depend on the pod having reloaded a
+	// reissued certificate.
+	//
+	// SNI only selects the certificate the upstream presents; SubjectAltNames is what
+	// Envoy verifies it against. Setting SNI explicitly also suppresses the SAN
+	// validation Istio would otherwise derive (setAutoSniAndAutoSanValidation only
+	// applies it when SNI is empty), so without this the proxy would accept any
+	// certificate the service CA signed, whatever its identity.
+	tlsSettings := newIstioTlsSettings(true, hostname)
+	tlsSettings.SubjectAltNames = []string{hostname}
 
 	dr := &istioapi.DestinationRule{
 		ObjectMeta: metav1.ObjectMeta{

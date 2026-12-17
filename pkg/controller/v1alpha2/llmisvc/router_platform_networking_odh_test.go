@@ -22,7 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"knative.dev/pkg/kmeta"
 	"knative.dev/pkg/network"
 	igwapi "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 
@@ -116,6 +118,27 @@ func TestWorkloadDestinationRuleKeepsAllEndpoints(t *testing.T) {
 
 	if outlierDetection := dr.Spec.GetTrafficPolicy().GetOutlierDetection(); outlierDetection != nil {
 		t.Errorf("workload DestinationRule must not configure outlier detection, got %v", outlierDetection)
+	}
+}
+
+func TestWorkloadDestinationRuleVerifiesServiceIdentity(t *testing.T) {
+	llmSvc := newTestSchedulerLLMInferenceService()
+	dr := (&LLMISVCReconciler{}).expectedIstioDestinationRuleForWorkload(t.Context(), llmSvc)
+
+	tls := dr.Spec.GetTrafficPolicy().GetTls()
+	hostname := network.GetServiceHostname(kmeta.ChildName(llmSvc.GetName(), "-kserve-workload-svc"), llmSvc.GetNamespace())
+
+	if tls.GetInsecureSkipVerify().GetValue() {
+		t.Error("workload DestinationRule must verify the upstream certificate")
+	}
+	// SNI only selects the certificate; without SubjectAltNames Envoy accepts any
+	// certificate the service CA signed, and an explicit SNI suppresses the SAN
+	// validation Istio would otherwise derive.
+	if diff := cmp.Diff([]string{hostname}, tls.GetSubjectAltNames()); diff != "" {
+		t.Errorf("subjectAltNames must pin the workload Service identity (-want +got):\n%s", diff)
+	}
+	if got := tls.GetSni(); got != hostname {
+		t.Errorf("sni = %q, want %q", got, hostname)
 	}
 }
 
