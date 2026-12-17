@@ -26,6 +26,8 @@ TRACING_PRESET_SUFFIX = "kserve-config-llm-tracing"
 HISTORICAL_PRESET_PREFIX = "v0-0-0-e2e"
 PLATFORM_SAMPLE_RATIO = "0.271"
 HISTORICAL_SAMPLE_RATIO = "0.739"
+PLATFORM_COLLECTOR_SERVICE = "data-science-collector-collector-headless"
+PLATFORM_COLLECTOR_PORT = 4317
 UPSTREAM_ENDPOINT = "http://otel-collector:4317"
 TRACING_EXPORTER = "otlp"
 TRACING_SAMPLER = "parentbased_traceidratio"
@@ -90,18 +92,26 @@ def _configured_collector_endpoint(kubectl):
             [kubectl, "get", "service", "-n", monitoring_namespace, "-o", "json"]
         ).stdout
     ).get("items", [])
-    collectors = [
-        service
-        for service in services
-        if "collector" in service.get("metadata", {}).get("name", "")
-        and any(
-            port.get("port") == 4317
-            for port in service.get("spec", {}).get("ports", [])
-        )
-    ]
-    assert collectors, f"No collector service exposing port 4317 in {monitoring_namespace}"
-    service_name = collectors[0]["metadata"]["name"]
-    return f"http://{service_name}.{monitoring_namespace}.svc:4317"
+    collector = next(
+        (
+            service
+            for service in services
+            if service.get("metadata", {}).get("name") == PLATFORM_COLLECTOR_SERVICE
+            and any(
+                port.get("port") == PLATFORM_COLLECTOR_PORT
+                for port in service.get("spec", {}).get("ports", [])
+            )
+        ),
+        None,
+    )
+    assert collector is not None, (
+        f"No {PLATFORM_COLLECTOR_SERVICE} service exposing port "
+        f"{PLATFORM_COLLECTOR_PORT} in {monitoring_namespace}"
+    )
+    return (
+        f"https://{PLATFORM_COLLECTOR_SERVICE}.{monitoring_namespace}"
+        f".svc.cluster.local:{PLATFORM_COLLECTOR_PORT}"
+    )
 
 
 def _current_preset_name(kubectl):
