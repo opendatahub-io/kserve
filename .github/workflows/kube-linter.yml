@@ -1,0 +1,49 @@
+name: kube-linter
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kube-linter:
+    runs-on: ubuntu-latest
+    strategy:
+      # Every profile reports its own status; one failure does not cancel
+      # the others.
+      fail-fast: false
+      matrix:
+        profile: [module, odh, odh-crds, odh-xks, odh-modelcache, dashboards, dashboards-odc]
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      # Findings fail CI. To make one profile advisory, set the
+      # target-specific KUBE_LINTER_FAIL_ON_FINDINGS = false variable next
+      # to that profile's target in hack/lint-manifests.mk (operational
+      # errors still fail).
+      KUBE_LINTER_FAIL_ON_FINDINGS: 'true'
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # actions/setup-go v6.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Lint manifests
+        id: lint
+        env:
+          KUBE_LINTER_SARIF_DIR: ${{ runner.temp }}/kube-linter
+        run: make lint-manifests/${{ matrix.profile }}
+      - name: Upload kube-linter SARIF
+        if: ${{ !cancelled() && steps.lint.outputs.sarif-ready == 'true' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/kube-linter

@@ -1,0 +1,341 @@
+# kube-linter configuration — evidence-based adaptation of the attributed baseline.
+#
+# Attribution: OpenDataHub operator `.kube-linter.yaml`
+#   https://raw.githubusercontent.com/opendatahub-io/opendatahub-operator/4558b26044ce3ed76719e6fb3461357decb5a0b6/.kube-linter.yaml
+#   revision 4558b26044ce3ed76719e6fb3461357decb5a0b6 (2026-01-22)
+#
+# Adapted for kserve (RHAI-136813, epic RHAI-51210) from the rendered
+# manifests of the seven deployment profiles that the RHAI deployment path
+# actually uses — kserve-module/config (applied by the ODH operator per its
+# manifests-config.yaml) and the kserve manifest set the kserve-module
+# operator renders (config/overlays/odh, odh-crds, odh-xks, odh-modelcache,
+# config/monitoring/llmisvc/dashboards, dashboards-odc; see
+# kserve-module/pkg/kservemodule/constants.go). Published Helm charts are out
+# of scope: the module operator deploys kustomize overlays, never the charts.
+# Every deviation from the baseline is recorded inline below.
+#
+# Findings policy: `make lint-manifests` fails on findings — every check that
+# fires on the current manifests is moved to the exclude list with evidence
+# and a re-arm path, so future regressions of the remaining checks block the
+# PR from day one.
+#
+# Second assessment pass (2026-11-30, RHAI-136813): cross-reference check
+# candidates from the kustomize recipe were evaluated against all seven
+# rendered profiles with fixture controls; see the CROSS-REFERENCE INTEGRITY
+# section and its declined-candidates rationale.
+#
+# Validated against kube-linter v0.8.3 (module golang.stackrox.io/kube-linter)
+# and Kustomize v5.8.1 (the repository's own quick-install pin).
+
+checks:
+  # Default checks are not automatically added; only the explicit list below runs.
+  doNotAutoAddDefaults: true
+  # All built-ins are not added; omissions are deliberate, per check.
+  addAllBuiltIn: false
+
+  include:
+    # ===========================================================================
+    # CONTAINER SECURITY - Privilege & Isolation
+    # (all clean on every rendered profile)
+    # ===========================================================================
+    - "privileged-container"              # No privileged mode (bypasses all security)
+    - "privilege-escalation-container"    # Prevent allowPrivilegeEscalation=true
+    - "run-as-non-root"                   # Enforce runAsNonRoot (CWE-250)
+    - "host-network"                      # No host network namespace sharing
+    - "host-pid"                          # No host PID namespace sharing
+    - "host-ipc"                          # No host IPC namespace sharing
+    - "docker-sock"                       # No docker.sock mount (container escape)
+    - "sensitive-host-mounts"             # No mounting /, /etc, /sys, /proc, etc.
+    - "writable-host-mount"               # Host mounts must be readOnly
+    - "no-read-only-root-fs"              # Enforce readOnlyRootFilesystem
+    - "drop-net-raw-capability"           # Drop NET_RAW (packet crafting)
+    - "unsafe-proc-mount"                 # Prevent procMount=Unmasked
+    - "unsafe-sysctls"                    # Block dangerous sysctls
+
+    # ===========================================================================
+    # RBAC & ACCESS CONTROL
+    # Risk signals for operator RBAC; expected grants are excluded below with
+    # evidence. `wildcard-in-rules` and `cluster-admin-role-binding` are clean
+    # on every rendered profile.
+    # ===========================================================================
+    - "cluster-admin-role-binding"        # CIS 5.1.1: Restrict cluster-admin
+    - "access-to-secrets"                 # CIS 5.1.2: Limit secret access
+    - "wildcard-in-rules"                 # CIS 5.1.3: No wildcards in RBAC
+    - "access-to-create-pods"             # CIS 5.1.4: Restrict pod creation
+    - "no-system-group-binding"           # Custom check, defined below
+    - "sa-subject-namespace"              # Custom check, defined below
+    - "sa-subject-exists"                 # Custom check, defined below
+
+    # ===========================================================================
+    # SECRET MANAGEMENT
+    # env-var-secret is excluded below: it fires on identifier-valued
+    # variables, not secret material. read-secret-from-env-var is clean.
+    # ===========================================================================
+    - "env-var-secret"                    # No secrets in env vars (use secretKeyRef)
+    - "read-secret-from-env-var"          # CIS 5.4.1: Prefer mounted secrets
+
+    # ===========================================================================
+    # SERVICE ACCOUNT SECURITY
+    # (clean on every rendered profile)
+    # ===========================================================================
+    - "default-service-account"           # Don't use default SA (create dedicated)
+    - "non-existent-service-account"      # Validate SA exists
+
+    # ===========================================================================
+    # NETWORK SECURITY
+    # non-isolated-pod is excluded below (module controller uncovered by any
+    # NetworkPolicy; the xKS overlay deletes the controller NetworkPolicies by
+    # design). The other checks are clean on every rendered profile.
+    # ===========================================================================
+    - "privileged-ports"                  # No ports < 1024 (require root)
+    - "ssh-port"                          # Flag SSH exposure (port 22)
+    - "exposed-services"                  # No NodePort/LoadBalancer (use Ingress)
+    - "non-isolated-pod"                  # Require NetworkPolicy
+
+    # ===========================================================================
+    # RELIABILITY & AVAILABILITY
+    # ===========================================================================
+    - "no-liveness-probe"                 # Require liveness probes
+    - "no-readiness-probe"                # Require readiness probes
+    # Probe ports must be declared by the container (container.ports). The API
+    # accepts probes targeting undeclared ports — runtime-works-today,
+    # nothing-cross-checks-it. Excluded below: the kubebuilder scaffold never
+    # declares the healthz/readyz ports (verified on every manager container).
+    - "liveness-port"                      # Liveness probe port must be container-declared
+    - "readiness-port"                     # Readiness probe port must be container-declared
+    # ServiceMonitor selectors must resolve to a Service in the lint corpus.
+    # Clean on every rendered profile of this repository.
+    - "dangling-servicemonitor"            # ServiceMonitor must resolve to a Service
+    - "unset-cpu-requirements"            # Require CPU requests/limits
+    - "unset-memory-requirements"         # Require memory requests/limits
+
+    # ===========================================================================
+    # NAMESPACE ISOLATION
+    # (clean on every rendered profile — overlays set explicit namespaces)
+    # ===========================================================================
+    - "use-namespace"                     # CIS 5.7.1, 5.7.4: Don't use default namespace
+
+    # ===========================================================================
+    # CROSS-REFERENCE INTEGRITY
+    # kustomize-recipe candidates assessed 2026-11-30 (second pass, RHAI-136813):
+    # dangling-service, dangling-networkpolicypeer-podselector and
+    # mismatching-selector are clean on every rendered profile and
+    # fixture-proven (positive controls fire, negative controls silent).
+    # dangling-networkpolicy fires on one NetworkPolicy and is excluded below
+    # with evidence. Declined candidates, with rationale: no-rolling-update-
+    # strategy (fires on all five scaffolded controller workloads — the
+    # kubebuilder scaffold omits strategy.type and the API default,
+    # RollingUpdate, is the desired behavior; single-replica leader-elected
+    # controllers do not meet the recipe's HA-class bar) and no-anti-affinity
+    # (same bar; single-replica controllers, check is vacuous today).
+    # ===========================================================================
+    - "dangling-service"                   # Service selector must match a workload pod template
+    - "dangling-networkpolicypeer-podselector" # NP peer podSelectors must match a workload
+    - "mismatching-selector"               # Workload selector must match its own pod template labels
+    - "dangling-networkpolicy"             # NP podSelector must match a workload (excluded below)
+
+    # ===========================================================================
+    # CONFIGURATION HYGIENE
+    # ===========================================================================
+    - "duplicate-env-var"                  # No duplicate env var names (last wins)
+
+    # ===========================================================================
+    # IMAGE SECURITY
+    # (clean on every rendered profile)
+    # ===========================================================================
+    - "latest-tag"                        # No 'latest' tag (use immutable tags)
+
+  exclude:
+    # -------------------------------------------------------------------------
+    # ADAPTATION RECORD — every entry below fires on the current manifests of
+    # at least one profile. Each carries its evidence and re-arm path; the
+    # include entries stay above so re-arming is one deleted line.
+    # -------------------------------------------------------------------------
+
+    # RBAC risk signals (CIS 5.1.2 / 5.1.4). Fire on the manager
+    # ClusterRoleBindings of every controller the RHAI path deploys:
+    #   * kserve-module-manager-role — creates operand Deployments/DaemonSets
+    #     (module installs the operand workloads) and writes only
+    #     resourceNames-scoped webhook-cert secrets
+    #     (kserve-webhook-server-secret, workload-variant-autoscaler-*).
+    #   * kserve-manager-role — creates Deployments (raw-deployment
+    #     InferenceService workloads), reads secrets (storage-config model
+    #     sources); llmisvc-manager-role — full CRUD on secrets/services/
+    #     Deployments/HPAs (LLMInferenceService workload provisioning).
+    #   * odh-modelcache roles — create batch Jobs (model download) and read
+    #     or create model-source secrets.
+    # These grants are the necessary consequence of what the controllers
+    # manage (module-operator pattern (a): the installer holds the operand's
+    # permissions). The concern is NOT unguarded: all of this RBAC is
+    # generated by kubebuilder `+kubebuilder:rbac` markers from the
+    # controller source (make generate), so a grant cannot drift from
+    # controller behavior without a visible code change, and
+    # cluster-admin-role-binding / wildcard-in-rules remain enforced.
+    # Re-arm: delete the two lines below once the grants are narrowed or a
+    # policy gate (e.g. conftest) classifies them continuously.
+    - "access-to-secrets"
+    - "access-to-create-pods"
+
+    # env-var-secret fires on the kserve manager's
+    # SECRET_NAME=kserve-webhook-server-cert (odh profile) and the llmisvc
+    # manager's SERVICE_CA_SIGNING_SECRET_NAME/NAMESPACE (odh-xks profile).
+    # Both are name-pattern matches on identifier values — a secret NAME and
+    # a CA namespace — not inlined secret material; no credential is exposed
+    # in either manifest. Tool limit: the check cannot distinguish a secret's
+    # name from a secret's value. Re-arm: delete this line if the variables
+    # are renamed (e.g. WEBHOOK_CERT_SECRET_NAME) or the check gains
+    # value-based detection.
+    - "env-var-secret"
+
+    # liveness-port / readiness-port fire on every manager container
+    # (module, kserve, llmisvc, localmodel controllers): the kubebuilder
+    # scaffold points the /healthz and /readyz HTTPGet probes at 8081 without
+    # declaring container.ports. The API accepts probes targeting undeclared
+    # ports, so this is a make-it-explicit hygiene gap, not a runtime defect.
+    # Re-arm: delete the two lines below once the manager containers declare
+    # their healthz/readyz ports (container.ports entries).
+    - "liveness-port"
+    - "readiness-port"
+
+    # no-liveness-probe / no-readiness-probe fire on the
+    # kserve-localmodelnode-agent DaemonSet manager container
+    # (odh-modelcache profile): it declares a metrics port but no probes at
+    # all. Observed issue — a node agent without probes is never restarted on
+    # deadlock and never gates rollout. Re-arm: delete the two lines below
+    # once the DaemonSet container gains liveness/readiness probes.
+    - "no-liveness-probe"
+    - "no-readiness-probe"
+
+    # non-isolated-pod fires on the kserve-module-controller-manager
+    # Deployment (kserve-module/config ships no NetworkPolicy — observed
+    # coverage gap) and on the llmisvc-controller-manager Deployment in the
+    # odh-xks profile, whose overlay deletes the controller NetworkPolicies
+    # by design ("NetworkPolicy ownership ... is intentionally disabled for
+    # the xKS overlay", config/overlays/odh-xks/patches/remove-non-llm.yaml).
+    # The odh and odh-modelcache controllers ARE covered by NetworkPolicies
+    # shipped in those overlays. Re-arm: delete this line once
+    # kserve-module/config ships a NetworkPolicy for the module controller
+    # (the xKS deletion is documented design and needs its own decision).
+    - "non-isolated-pod"
+
+    # sa-subject-exists (custom check below) fires on
+    # kserve-tls-distro-rolebinding in the odh and odh-xks profiles: the
+    # binding's last two subjects (kserve-localmodel-controller-manager,
+    # kserve-localmodelnode-agent, namespace kserve) match no ServiceAccount
+    # any manifest in those corpora creates. The source fragment
+    # (config/overlays/odh/rbac/tls/clusterrolebinding.yaml) carries the
+    # standalone-install namespace kserve; the overlay's namespace
+    # replacement rewrites only the two controller subjects to opendatahub.
+    # In the ODH path the localmodel service accounts are deployed by the
+    # ModelCache component into model-serving-cache with their own correctly
+    # namespaced binding (kserve-modelcache-tls-distro-rolebinding), so the
+    # leftover kserve-namespace subjects grant nothing. Observed issue
+    # (dangling subjects, harmless but misleading). Re-arm: delete this line
+    # once the stale subjects are removed from the odh tls binding.
+    - "sa-subject-exists"
+
+    # dangling-networkpolicy fires on kserve-localmodel-download
+    # (odh-modelcache profile): its podSelector
+    # (serving.kserve.io/localmodel-download: node) matches no workload in
+    # any static corpus because the localmodelnode agent stamps that label
+    # on download Job pod templates it creates at RUNTIME
+    # (pkg/controller/v1alpha1/localmodelnode/platform_odh.go:114,
+    # DownloadJobLabelKey in pkg/constants/constants_odh.go). The policy is
+    # correct at runtime — the pods it admits are generated by the agent —
+    # so this is the runtime-generated-workload coverage-gap class, not a
+    # defect. Tool limit: a static linter cannot distinguish a
+    # runtime-targeted selector from a dangling one, and the exclusion is
+    # per-check (global), so the two controller NetworkPolicies lose this
+    # signal too. Re-arm: have the team apply the narrow per-object exception
+    # ignore-check.kube-linter.io/dangling-networkpolicy to
+    # kserve-localmodel-download (a proposal for the team, not an edit made
+    # here), then delete this line.
+    - "dangling-networkpolicy"
+
+customChecks:
+  # Flags ClusterRoleBindings whose subjects include system:* groups
+  # (e.g. system:authenticated, system:unauthenticated). Inherited from the
+  # attributed baseline; clean on every rendered profile of this repository.
+  - name: "no-system-group-binding"
+    description: "Ensure ClusterRoleBindings do not target system groups"
+    remediation: "Remove references to system groups (e.g., system:authenticated, system:unauthenticated) from ClusterRoleBinding subjects"
+    template: "cel-expression"
+    scope:
+      objectKinds:
+        - ClusterRoleBinding
+    params:
+      check: |
+        has(object.subjects) && dyn(object.subjects).exists(s, s.kind == "Group" && s.name.startsWith("system:"))
+          ? "ClusterRoleBinding references system group"
+          : ""
+  # Flags ClusterRoleBindings with a ServiceAccount subject that has no
+  # namespace. The Kubernetes OpenAPI schema does not require it — the rule
+  # lives in API-server validation code, which rejects such a subject on
+  # apply. A RoleBinding subject without a namespace is VALID (it defaults to
+  # the binding's own namespace), so RoleBindings are out of scope. Clean on
+  # every rendered profile of this repository.
+  # CEL notes (cel-expression template, v0.8.3): the expression MUST return
+  # a string — empty means clean, non-empty is the finding message (a
+  # boolean return is a type error that fires on every scoped object); the
+  # env types `object` as map(string, any), so comprehensions over object
+  # fields require a dyn() cast, as below. The Go→JSON round-trip applies
+  # omitempty: the subjects key exists only when non-empty, and an
+  # empty-string namespace is omitted — !has(s.namespace) covers both.
+  - name: "sa-subject-namespace"
+    description: "ServiceAccount subjects in ClusterRoleBindings must have a namespace"
+    remediation: "Set subjects[].namespace for ServiceAccount subjects in ClusterRoleBindings, or compose the fragment under an overlay whose namespace transformer fills it"
+    template: "cel-expression"
+    scope:
+      objectKinds:
+        - ClusterRoleBinding
+    params:
+      check: |
+        has(object.subjects) && dyn(object.subjects).exists(s, s.kind == "ServiceAccount" && !has(s.namespace))
+          ? "ServiceAccount subject is missing its namespace — a ClusterRoleBinding with such a subject is rejected on apply"
+          : ""
+  # Flags RoleBindings/ClusterRoleBindings whose ServiceAccount subject names
+  # an identity no manifest in the lint corpus creates. Such a binding renders
+  # and schema-validates cleanly but grants nothing once applied — the
+  # dangling-reference class: it cannot be produced by Kustomize
+  # namePrefix/namespace transforms (the NameReference transformer rewrites
+  # subjects to the referenced object's final name), only by a hardcoded
+  # subject that matches nothing. Currently fires on
+  # kserve-tls-distro-rolebinding (odh/odh-xks) — excluded above with
+  # evidence; see the exclude entry. The skip-guard (no ServiceAccounts in the
+  # corpus at all → silent) keeps platform-managed fragments lintable.
+  # Namespace matching (verified with fixtures against pinned v0.8.3): an
+  # explicit subject namespace must equal the ServiceAccount's namespace; a
+  # namespace-less RoleBinding subject matches only the binding's own
+  # namespace (the API default); a namespace-less ClusterRoleBinding subject
+  # keeps name-only matching (such a subject is invalid on apply and
+  # sa-subject-namespace reports it separately). A ServiceAccount with no
+  # namespace satisfies no explicit subject namespace — conservative: the
+  # check fires; classify it in the report.
+  # CEL notes: every map access on a possibly-absent key MUST be guarded by
+  # has() — a missing-key access is a CEL runtime error, and per the
+  # template's semantics an evaluation error fires on EVERY scoped object,
+  # not just the offending one.
+  - name: "sa-subject-exists"
+    description: "ServiceAccount subjects in role bindings must reference a ServiceAccount created by the linted manifests"
+    remediation: "Create the ServiceAccount in the same corpus (lint the full rendered deployment profile), fix the subject name or namespace, or remove the subject; platform-provided identities need explicit classification"
+    template: "cel-expression"
+    scope:
+      objectKinds:
+        - RoleBinding
+        - ClusterRoleBinding
+    params:
+      check: |
+        has(object.subjects)
+          && dyn(objects).exists(o, o.kind == "ServiceAccount")
+          && dyn(object.subjects).exists(s,
+               s.kind == "ServiceAccount"
+               && !dyn(objects).exists(o,
+                    o.kind == "ServiceAccount"
+                    && has(o.metadata)
+                    && o.metadata.name == s.name
+                    && (has(s.namespace)
+                        ? (has(o.metadata.namespace) && o.metadata.namespace == s.namespace)
+                        : (object.kind != "RoleBinding"
+                           || (has(object.metadata.namespace) && has(o.metadata.namespace) && o.metadata.namespace == object.metadata.namespace)))))
+          ? "ServiceAccount subject is not created by any manifest in this lint run — the binding grants nothing unless the identity exists elsewhere (platform-provided identities need classification)"
+          : ""
