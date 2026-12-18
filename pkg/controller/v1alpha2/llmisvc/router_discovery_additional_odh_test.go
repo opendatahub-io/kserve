@@ -688,7 +688,7 @@ func TestCheckRoutePortMismatch(t *testing.T) {
 	}
 }
 
-func TestDiscoverRouteURLs_TLSMismatchEmitsWarningEvent(t *testing.T) {
+func TestDiscoverRouteURLs_TLSMismatchSkipsRoute(t *testing.T) {
 	g := NewWithT(t)
 
 	const (
@@ -721,13 +721,14 @@ func TestDiscoverRouteURLs_TLSMismatchEmitsWarningEvent(t *testing.T) {
 
 	urls, err := llmisvc.DiscoverRouteURLsForTest(r, t.Context(), newTestLLMInferenceService(), gw)
 	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(urls).To(HaveLen(1), "URL is still generated despite TLS mismatch")
+	g.Expect(urls).To(BeEmpty(), "a Route that cannot reach its backend is not published")
 
 	g.Expect(rec.Events).To(HaveLen(1))
 	event := <-rec.Events
 	g.Expect(event).To(ContainSubstring("RouteTLSMismatch"))
 	g.Expect(event).To(ContainSubstring("edge"))
 	g.Expect(event).To(ContainSubstring("appProtocol"))
+	g.Expect(event).To(ContainSubstring("skipping"))
 }
 
 func TestDiscoverRouteURLs_CompatibleTLSNoWarning(t *testing.T) {

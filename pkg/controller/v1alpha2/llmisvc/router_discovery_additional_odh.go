@@ -137,8 +137,10 @@ func (r *LLMISVCReconciler) discoverRouteURLs(ctx context.Context, llmSvc *v1alp
 
 		if mismatch := checkRouteTLSMismatch(route, gwServices); mismatch != "" {
 			r.Eventf(llmSvc, corev1.EventTypeWarning, "RouteTLSMismatch",
-				"Route %s/%s has a TLS mismatch: %s",
+				"Route %s/%s has a TLS mismatch: %s - skipping",
 				route.Namespace, route.Name, mismatch)
+
+			continue
 		}
 
 		origin := &gwapiv1.ObjectReference{
@@ -157,6 +159,39 @@ func (r *LLMISVCReconciler) discoverRouteURLs(ctx context.Context, llmSvc *v1alp
 	}
 
 	return urls, nil
+}
+
+// preferHTTPSRouteURL replaces an http Route URL in status.url with the first https
+// address, from a Route or a Gateway, of the same path and the same kind: external,
+// internal or cluster-local. updateRoutingStatus sorts URLs as strings and prefers
+// ingress urlScheme for internal hosts, so an http Route can win. A URL picked from a
+// Gateway address is kept.
+func preferHTTPSRouteURL(llmSvc *v1alpha2.LLMInferenceService) {
+	current := llmSvc.Status.URL
+	if current == nil || current.Scheme != "http" {
+		return
+	}
+
+	picked := slices.IndexFunc(llmSvc.Status.Addresses, func(a v1alpha2.SourcedAddress) bool {
+		return a.URL != nil && a.URL.String() == current.String()
+	})
+	if picked < 0 || !isRouteOrigin(llmSvc.Status.Addresses[picked].Origin) {
+		return
+	}
+
+	for _, a := range llmSvc.Status.Addresses {
+		if a.URL != nil && a.URL.Scheme == "https" &&
+			a.URL.Path == current.Path && IsInternalURL(a.URL) == IsInternalURL(current) &&
+			IsClusterLocalURL(a.URL) == IsClusterLocalURL(current) {
+			llmSvc.Status.URL = ptr.To(*a.URL)
+
+			return
+		}
+	}
+}
+
+func isRouteOrigin(origin *gwapiv1.ObjectReference) bool {
+	return origin != nil && string(origin.Group) == routev1.GroupName && origin.Kind == "Route"
 }
 
 // gatewayServices returns all Services in the namespace whose pod selector

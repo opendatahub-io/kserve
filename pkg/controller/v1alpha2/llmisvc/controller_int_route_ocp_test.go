@@ -212,6 +212,95 @@ var _ = Describe("LLMInferenceService Route Discovery", func() {
 			g.Expect(hasRouteAddress).To(BeTrue(), "expected at least one address with Route origin")
 		}).WithTimeout(30 * time.Second).WithPolling(time.Second).WithContext(ctx).Should(Succeed())
 	})
+	It("should publish the https Route as status.url when an http Route serves the same Gateway", func(ctx SpecContext) {
+		svcName := "test-llm-route-https-first"
+		testNs := NewTestNamespace(ctx, envTest, WithIstioShadowService(svcName))
+
+		gatewayNs := testNs.Name
+
+		gateway := Gateway("mixed-gw",
+			InNamespace[*gwapiv1.Gateway](gatewayNs),
+			WithListener(gwapiv1.HTTPProtocolType),
+			WithHostnameAddresses("mixed-gw-svc."+gatewayNs+".svc.cluster.local"),
+		)
+		Expect(envTest.Client.Create(ctx, gateway)).To(Succeed())
+		ensureGatewayReady(ctx, envTest.Client, gateway)
+
+		gwService := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "mixed-gw-svc",
+				Namespace: gatewayNs,
+				Labels: map[string]string{
+					"gateway.networking.k8s.io/gateway-name": "mixed-gw",
+				},
+			},
+			Spec: corev1.ServiceSpec{
+				Selector: map[string]string{
+					"gateway.networking.k8s.io/gateway-name": "mixed-gw",
+				},
+				Ports: []corev1.ServicePort{
+					{Name: "http", Port: 80, Protocol: corev1.ProtocolTCP},
+				},
+			},
+		}
+		Expect(envTest.Client.Create(ctx, gwService)).To(Succeed())
+
+		// http: sorts before https:, so without a scheme preference the plain Route wins.
+		secure := &routev1.Route{
+			ObjectMeta: metav1.ObjectMeta{Name: "secure", Namespace: gatewayNs},
+			Spec: routev1.RouteSpec{
+				Host: "secure.apps.example.com",
+				To:   routev1.RouteTargetReference{Kind: "Service", Name: gwService.Name},
+				TLS:  &routev1.TLSConfig{Termination: routev1.TLSTerminationEdge},
+			},
+		}
+		plain := &routev1.Route{
+			ObjectMeta: metav1.ObjectMeta{Name: "plain", Namespace: gatewayNs},
+			Spec: routev1.RouteSpec{
+				Host: "plain.apps.example.com",
+				To:   routev1.RouteTargetReference{Kind: "Service", Name: gwService.Name},
+			},
+		}
+		for _, route := range []*routev1.Route{secure, plain} {
+			Expect(envTest.Client.Create(ctx, route)).To(Succeed())
+			ensureRouteAdmitted(ctx, envTest.Client, route)
+		}
+
+		defer func() {
+			testNs.DeleteAndWait(ctx, secure)
+			testNs.DeleteAndWait(ctx, plain)
+			testNs.DeleteAndWait(ctx, gwService)
+			testNs.DeleteAndWait(ctx, gateway)
+		}()
+
+		llmSvc := LLMInferenceService(svcName,
+			InNamespace[*v1alpha2.LLMInferenceService](testNs.Name),
+			WithModelURI("hf://facebook/opt-125m"),
+			WithManagedRoute(),
+			WithGatewayRefs(LLMGatewayRef("mixed-gw", gatewayNs)),
+		)
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() {
+			testNs.DeleteAndWait(ctx, llmSvc)
+		}()
+
+		path := "/" + testNs.Name + "/" + svcName
+		Eventually(func(g Gomega, ctx context.Context) {
+			current := &v1alpha2.LLMInferenceService{}
+			g.Expect(envTest.Client.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+
+			urls := make([]string, 0, len(current.Status.Addresses))
+			for _, addr := range current.Status.Addresses {
+				urls = append(urls, addr.URL.String())
+			}
+			g.Expect(urls).To(ContainElements(
+				"http://plain.apps.example.com"+path,
+				"https://secure.apps.example.com"+path,
+			))
+			g.Expect(current.Status.URL).ToNot(BeNil())
+			g.Expect(current.Status.URL.String()).To(Equal("https://secure.apps.example.com" + path))
+		}).WithTimeout(30 * time.Second).WithPolling(time.Second).WithContext(ctx).Should(Succeed())
+	})
 })
 
 func ensureRouteAdmitted(ctx context.Context, c client.Client, route *routev1.Route) {

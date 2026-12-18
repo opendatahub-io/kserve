@@ -66,6 +66,14 @@ func MapRouteToRequestsForTest(r *LLMISVCReconciler, ctx context.Context, route 
 	return r.mapRouteToRequests(ctx, ctrl.Log.WithName("test"), route)
 }
 
+func PreferHTTPSRouteURLForTest(llmSvc *v1alpha2.LLMInferenceService) {
+	preferHTTPSRouteURL(llmSvc)
+}
+
+func ReconcileRouterPlatformNetworkingForTest(r *LLMISVCReconciler, ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) error {
+	return r.reconcileRouterPlatformNetworking(ctx, llmSvc)
+}
+
 func NewGatewayWithPaths(name, ns string, paths ...string) gatewayWithPaths {
 	return gatewayWithPaths{
 		ref: gwapiv1.ObjectReference{
