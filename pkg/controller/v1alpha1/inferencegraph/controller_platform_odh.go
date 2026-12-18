@@ -97,7 +97,8 @@ func (r *InferenceGraphReconciler) reconcileRawPlatformPrerequisites(ctx context
 
 // reconcileRawPlatformNetworking exposes the graph through an OpenShift Route when the Route
 // CRD is installed. The returned URL uses https and the admitted Route host, or the
-// cluster-local hostname for graphs labelled with cluster-local visibility.
+// cluster-local hostname for graphs labelled with cluster-local visibility. A running graph
+// gets an error, and so is not reported Ready, until its Route has a host.
 func (r *InferenceGraphReconciler) reconcileRawPlatformNetworking(ctx context.Context, graph *v1alpha1.InferenceGraph, url *apis.URL) (*apis.URL, error) {
 	routeAvailable, _ := utils.IsCrdAvailable(r.ClientConfig, osv1.GroupVersion.String(), "Route")
 	if routeAvailable {
