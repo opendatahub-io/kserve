@@ -232,7 +232,7 @@ var _ = Describe("Inference Graph controller ODH test", func() {
 	})
 
 	Context("When creating an inferencegraph in Raw deployment mode on OpenShift", func() {
-		It("Should serve TLS on port 443 and expose the graph through an OpenShift Route", func(ctx SpecContext) {
+		It("Should serve TLS on port 443 and expose the graph through an OpenShift Route", Label(manualRouteHost), func(ctx SpecContext) {
 			createConfigMap(ctx)
 
 			graphName := "igraw-odh-route"
@@ -258,6 +258,13 @@ var _ = Describe("Inference Graph controller ODH test", func() {
 			Eventually(func() error {
 				return k8sClient.Get(ctx, osRouteKey, &osRoute)
 			}, timeout, interval).Should(Succeed())
+
+			// Until a router reports a host for the Route, the graph has no usable URL and must not be Ready.
+			Consistently(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, serviceKey, ig)).To(Succeed())
+				g.Expect(ig.Status.URL).To(BeNil())
+				g.Expect(inferenceGraphReadiness(ig.Status)).To(BeFalse())
+			}).WithTimeout(2 * time.Second).WithPolling(interval).Should(Succeed())
 
 			// OpenShift route hostname should be set to InferenceGraph
 			routeHost := "openshift-route-example.com"

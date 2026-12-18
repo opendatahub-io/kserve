@@ -20,6 +20,7 @@ package inferencegraph
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 
 	v1 "github.com/openshift/api/route/v1"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	"github.com/kserve/kserve/pkg/constants"
+	"github.com/kserve/kserve/pkg/utils"
 )
 
 type OpenShiftRouteReconciler struct {
@@ -77,17 +79,31 @@ func (r *OpenShiftRouteReconciler) Reconcile(ctx context.Context, inferenceGraph
 
 	if len(actualRoute.Name) == 0 {
 		logger.Info("Creating a new OpenShift Route for InferenceGraph", "namespace", desiredRoute.Namespace, "name", desiredRoute.Name)
-		err = r.Client.Create(ctx, &desiredRoute)
-		return getRouteHostname(&desiredRoute), err
+		if err := r.Client.Create(ctx, &desiredRoute); err != nil {
+			return "", err
+		}
+		return reportedRouteHostname(inferenceGraph, &desiredRoute)
 	}
 
 	if !reflect.DeepEqual(actualRoute.Spec, desiredRoute.Spec) {
 		logger.Info("Updating OpenShift Route for InferenceGraph", "namespace", desiredRoute.Namespace, "name", desiredRoute.Name)
 		actualRoute.Spec = desiredRoute.Spec
-		err = r.Client.Update(ctx, &actualRoute)
+		if err := r.Client.Update(ctx, &actualRoute); err != nil {
+			return "", err
+		}
 	}
 
-	return getRouteHostname(&actualRoute), err
+	return reportedRouteHostname(inferenceGraph, &actualRoute)
+}
+
+// reportedRouteHostname returns the host a router reported for the Route. A running graph gets
+// an error until there is one, so its status never carries a URL without a host.
+func reportedRouteHostname(inferenceGraph *v1alpha1.InferenceGraph, route *v1.Route) (string, error) {
+	hostname := getRouteHostname(route)
+	if hostname == "" && !utils.GetForceStopRuntime(inferenceGraph) {
+		return "", fmt.Errorf("route %s/%s has no ingress host yet", route.Namespace, route.Name)
+	}
+	return hostname, nil
 }
 
 func (r *OpenShiftRouteReconciler) buildOpenShiftRoute(inferenceGraph *v1alpha1.InferenceGraph) (v1.Route, error) {
