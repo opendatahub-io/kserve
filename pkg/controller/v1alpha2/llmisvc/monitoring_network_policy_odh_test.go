@@ -29,7 +29,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/kmeta"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -70,10 +69,16 @@ var _ = Describe("LLMInferenceService Monitoring NetworkPolicy", func() {
 			Expect(np.OwnerReferences).To(HaveLen(1))
 			Expect(np.OwnerReferences[0].Name).To(Equal(svcName))
 
-			By("verifying ingress allows any source on documented service ports")
-			Expect(np.Spec.Ingress).To(HaveLen(1))
+			By("verifying ingress allows any source on rank ports, EPP, and metrics")
+			Expect(np.Spec.Ingress).To(HaveLen(2))
 			Expect(np.Spec.Ingress[0].From).To(BeEmpty())
-			Expect(np.Spec.Ingress[0].Ports).To(HaveLen(2))
+			// 8 rank ports (8000-8007) + EPP (9002) + metrics (9090) = 10 ports
+			Expect(np.Spec.Ingress[0].Ports).To(HaveLen(10))
+
+			By("verifying intra-namespace any-port rule")
+			Expect(np.Spec.Ingress[1].From).To(HaveLen(1))
+			Expect(np.Spec.Ingress[1].From[0].PodSelector).NotTo(BeNil())
+			Expect(np.Spec.Ingress[1].Ports).To(BeEmpty())
 
 			By("verifying explicit egress behavior")
 			Expect(np.Spec.PolicyTypes).To(ContainElement(netv1.PolicyTypeEgress))
@@ -104,8 +109,9 @@ var _ = Describe("LLMInferenceService Monitoring NetworkPolicy", func() {
 				}, np)).To(Succeed())
 
 				By("policy must still exist with compatibility rules")
-				g.Expect(np.Spec.Ingress).To(HaveLen(1))
+				g.Expect(np.Spec.Ingress).To(HaveLen(2))
 				g.Expect(np.Spec.Ingress[0].From).To(BeEmpty())
+				g.Expect(np.Spec.Ingress[0].Ports).To(HaveLen(10))
 				g.Expect(np.Spec.PolicyTypes).To(ContainElement(netv1.PolicyTypeEgress))
 			}).WithContext(ctx).Should(Succeed())
 		})
@@ -189,40 +195,26 @@ var _ = Describe("LLMInferenceService Monitoring NetworkPolicy", func() {
 				"openshift-monitoring",
 				"openshift-user-workload-monitoring",
 			))
-			Expect(prometheusRule.Ports).To(HaveLen(2))
-			Expect(prometheusRule.Ports).To(ContainElements(
-				netv1.NetworkPolicyPort{
-					Protocol: ptr.To(corev1.ProtocolTCP),
-					Port:     ptr.To(intstr.FromInt32(8000)),
-				},
-				netv1.NetworkPolicyPort{
-					Protocol: ptr.To(corev1.ProtocolTCP),
-					Port:     ptr.To(intstr.FromInt32(9090)),
-				},
-			))
+			// 8 rank ports (8000-8007) + metrics (9090) = 9 ports
+			Expect(prometheusRule.Ports).To(HaveLen(9))
 
-			// Rule 2: API Gateway from ingress namespace to reach vLLM and EPP ext_proc
+			// Rule 2: API Gateway from ingress namespace to reach vLLM rank ports and EPP ext_proc
 			gatewayRule := np.Spec.Ingress[1]
 			Expect(gatewayRule.From).To(HaveLen(1))
 			Expect(gatewayRule.From[0].NamespaceSelector.MatchLabels).To(
 				HaveKeyWithValue("kubernetes.io/metadata.name", "kserve"))
-			Expect(gatewayRule.Ports).To(HaveLen(2))
-			Expect(gatewayRule.Ports).To(ContainElements(
-				netv1.NetworkPolicyPort{
-					Protocol: ptr.To(corev1.ProtocolTCP),
-					Port:     ptr.To(intstr.FromInt32(8000)),
-				},
-				netv1.NetworkPolicyPort{
-					Protocol: ptr.To(corev1.ProtocolTCP),
-					Port:     ptr.To(intstr.FromInt32(9002)),
-				},
-			))
+			// 8 rank ports (8000-8007) + EPP (9002) = 9 ports
+			Expect(gatewayRule.Ports).To(HaveLen(9))
 
 			// Rule 3: All pods within the namespace can communicate on any port
 			intraNamespaceRule := np.Spec.Ingress[2]
 			Expect(intraNamespaceRule.From).To(HaveLen(1))
 			Expect(intraNamespaceRule.From[0].PodSelector.MatchLabels).To(BeEmpty())
 			Expect(intraNamespaceRule.Ports).To(BeNil())
+
+			By("verifying explicit egress behavior in the restrictive profile")
+			Expect(np.Spec.PolicyTypes).To(ContainElement(netv1.PolicyTypeEgress))
+			Expect(np.Spec.Egress).To(HaveLen(1))
 		})
 
 		It("should continue monitoring reconciliation when the tracing policy has another owner", func(ctx SpecContext) {

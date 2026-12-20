@@ -517,16 +517,18 @@ func (r *LLMISVCReconciler) cleanupMonitoringResources(ctx context.Context, llmS
 	logger := log.FromContext(ctx).WithName("cleanupMonitoring")
 	ctx = log.IntoContext(ctx, logger)
 
-	if monitoringDisabled {
-		// No monitoring resources to clean up when monitoring is disabled
-		return nil
-	}
-
 	// Per-service NetworkPolicy is owned by this LLMInferenceService. Always
-	// delete it here: envtest has no GC, and finalize must not wait for the
-	// last service in the namespace.
+	// delete it here regardless of LLMISVC_MONITORING_DISABLED, because the
+	// policy is always reconciled: envtest has no GC, and finalize must not
+	// wait for the last service in the namespace.
 	if err := r.cleanupMonitoringNetworkPolicy(ctx, llmSvc); err != nil {
 		return fmt.Errorf("failed to cleanup monitoring network policy: %w", err)
+	}
+
+	if monitoringDisabled {
+		// No monitoring resources (PodMonitor/ServiceMonitor/RBAC) to clean up
+		// when monitoring is disabled
+		return nil
 	}
 
 	llmSvcList := &v1alpha2.LLMInferenceServiceList{}
