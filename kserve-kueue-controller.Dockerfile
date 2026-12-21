@@ -1,6 +1,6 @@
 # Placeholder Dockerfile for the KServe Kueue controller, to be replaced once ./cmd/kueue exists.
 
-FROM registry.access.redhat.com/ubi9/go-toolset:1.26 AS builder
+FROM registry.access.redhat.com/ubi10/go-toolset:1.27 AS builder
 
 USER 0
 
@@ -19,7 +19,7 @@ RUN printf '%s\n' \
     go mod init placeholder && \
     CGO_ENABLED=0 GOOS=linux go build -a -o manager .
 
-FROM registry.redhat.io/ubi9/ubi-minimal-pqc@sha256:8a842ac769de709143e4edeace516f2008dfdc431b64670ad3353fa323b44736
+FROM registry.access.redhat.com/ubi10/ubi-minimal:10.2@sha256:f0c7b9ae9914fcf183e7c36fc46864903c2d2caf3af327421913ae54b3d29e94
 
 LABEL name="kserve-kueue-controller" \
       summary="Placeholder image for the KServe Kueue controller" \
