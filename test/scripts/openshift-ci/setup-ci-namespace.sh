@@ -24,7 +24,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
 # Image variables with defaults (will use environment variables if set)
-: "${SKLEARN_IMAGE:=kserve/sklearnserver:latest}"
+: "${SKLEARN_IMAGE:=docker.io/kserve/sklearnserver:v0.21.0}"
 : "${STORAGE_INITIALIZER_IMAGE:=quay.io/opendatahub/kserve-storage-initializer:latest}"
 
 NAMESPACE="kserve-ci-e2e-test"
@@ -73,7 +73,7 @@ metadata:
 EOF
 
 # Build and apply ServingRuntimes
-echo "Installing ServingRuntimes"
+echo "Installing ServingRuntimes (SKLEARN_IMAGE=$SKLEARN_IMAGE)"
 kustomize build "$PROJECT_ROOT/config/overlays/test/clusterresources" |
   sed 's/ClusterServingRuntime/ServingRuntime/' |
   sed '/runAsUser:/d' | # remove runAs from existing servingRuntimes
@@ -82,4 +82,3 @@ kustomize build "$PROJECT_ROOT/config/overlays/test/clusterresources" |
   oc apply -n "$NAMESPACE" -f -
 
 echo "CI namespace setup complete"
-

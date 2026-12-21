@@ -1,19 +1,20 @@
-ARG BASE_IMAGE=registry.access.redhat.com/ubi10/python-312-minimal:10.3
+ARG BASE_IMAGE=registry.access.redhat.com/ubi9/python-311:9.7
 ARG VENV_PATH=/prod_venv
 
 FROM ${BASE_IMAGE} AS builder
 WORKDIR /
 USER 0
 
-RUN microdnf install -y gcc gcc-c++ make python3.12-devel && microdnf clean all
+RUN dnf install -y --allowerasing gcc gcc-c++ make python3.11-devel && dnf clean all
 
 # Install uv
-RUN python -m pip install --no-cache-dir uv
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh && \
+    ln -s /root/.local/bin/uv /usr/local/bin/uv
 
 # Create virtual environment
 ARG VENV_PATH
 ENV VIRTUAL_ENV=${VENV_PATH}
-RUN uv venv --python /usr/bin/python3.12 $VIRTUAL_ENV
+RUN uv venv $VIRTUAL_ENV
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
 # Copy storage metadata for editable dependency resolution
@@ -40,6 +41,8 @@ RUN cd sklearnserver && uv sync --active --no-cache
 # Generate third-party licenses
 COPY pyproject.toml pyproject.toml
 COPY third_party/pip-licenses.py pip-licenses.py
+# TODO: Remove this when upgrading to python 3.11+
+RUN pip install --no-cache-dir tomli
 RUN mkdir -p third_party/library && python3 pip-licenses.py
 
 
@@ -53,8 +56,7 @@ ENV VIRTUAL_ENV=${VENV_PATH}
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
 USER 0
-RUN microdnf install -y shadow-utils && microdnf clean all && \
-    useradd kserve -m -u 1000 -d /home/kserve
+RUN useradd kserve -m -u 1000 -d /home/kserve
 
 COPY --from=builder --chown=kserve:kserve third_party third_party
 COPY --from=builder --chown=kserve:kserve $VIRTUAL_ENV $VIRTUAL_ENV

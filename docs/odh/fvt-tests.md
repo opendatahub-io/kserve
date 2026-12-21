@@ -180,8 +180,11 @@ the build script:
 make build-images-ocp QUAY_REPO=quay.io/<your_username> GITHUB_SHA=master
 ```
 
-This builds the controller, agent, router, storage-initializer, and sklearn
-images, tags them as `$QUAY_REPO/kserve/<name>:$GITHUB_SHA`, and pushes them.
+This builds and pushes the controller, LLM inference service controller, agent,
+router, and storage initializer as `$QUAY_REPO/<name>:$GITHUB_SHA`.
+
+The test namespace uses the published `docker.io/kserve/sklearnserver:v0.21.0`
+image. To use a mirror or a custom build, export `SKLEARN_IMAGE` before setup.
 
 For Graph tests, also set:
 * `BUILD_GRAPH_IMAGES=true`

@@ -78,7 +78,6 @@ esac
 echo "Using namespace: $KSERVE_NAMESPACE for KServe components"
 
 # Test-only image defaults (used by pytest, not by the KServe deployment itself)
-: "${SKLEARN_IMAGE:=kserve/sklearnserver:latest}"
 : "${ERROR_404_ISVC_IMAGE:=error-404-isvc:latest}"
 : "${SUCCESS_200_ISVC_IMAGE:=success-200-isvc:latest}"
 : "${STORAGE_INITIALIZER_IMAGE:=$(grep '^kserve-storage-initializer=' "${PROJECT_ROOT}/config/overlays/odh/params.env" | cut -d= -f2-)}"
@@ -89,7 +88,6 @@ export OPT_125M_MODEL_URI
 : "${OPT_125M_OCI_MODEL_URI:=oci://quay.io/opendatahub/opt-125m-modelcar:latest}"
 export OPT_125M_OCI_MODEL_URI
 
-echo "SKLEARN_IMAGE=$SKLEARN_IMAGE"
 echo "OPT_125M_MODEL_URI=$OPT_125M_MODEL_URI"
 echo "OPT_125M_OCI_MODEL_URI=$OPT_125M_OCI_MODEL_URI"
 echo "ERROR_404_ISVC_IMAGE=$ERROR_404_ISVC_IMAGE"
