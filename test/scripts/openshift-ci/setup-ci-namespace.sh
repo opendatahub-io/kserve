@@ -24,7 +24,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
 # Image variables with defaults (will use environment variables if set)
-: "${SKLEARN_IMAGE:=docker.io/kserve/sklearnserver:v0.21.0}"
+: "${SKLEARN_IMAGE:=docker.io/kserve/sklearnserver:latest}"
 : "${STORAGE_INITIALIZER_IMAGE:=quay.io/opendatahub/kserve-storage-initializer:latest}"
 
 NAMESPACE="kserve-ci-e2e-test"

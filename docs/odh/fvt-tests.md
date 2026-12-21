@@ -183,8 +183,8 @@ make build-images-ocp QUAY_REPO=quay.io/<your_username> GITHUB_SHA=master
 This builds and pushes the controller, LLM inference service controller, agent,
 router, and storage initializer as `$QUAY_REPO/<name>:$GITHUB_SHA`.
 
-The test namespace uses the published `docker.io/kserve/sklearnserver:v0.21.0`
-image. To use a mirror or a custom build, export `SKLEARN_IMAGE` before setup.
+The test namespace uses `docker.io/kserve/sklearnserver:latest`, which KServe
+publishes from `master`. To test a specific image, export `SKLEARN_IMAGE` before setup.
 
 For Graph tests, also set:
 * `BUILD_GRAPH_IMAGES=true`
