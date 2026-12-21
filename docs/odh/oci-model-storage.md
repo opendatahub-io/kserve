@@ -49,7 +49,7 @@ ARG token
 RUN mkdir models && huggingface-cli download --quiet --max-workers 2 --token "${token}" --local-dir ./models $repo_id
 
 ##### Stage 2: Build the final OCI model container
-FROM registry.access.redhat.com/ubi9/ubi-micro:latest as model
+FROM registry.access.redhat.com/ubi10/ubi-micro:latest as model
 
 # Copy from the download stage
 COPY --from=downloader --chown=1001:0 /opt/app-root/src/models /models
@@ -266,7 +266,7 @@ curl -L $DOWNLOAD_URL -O --output-dir models/1/
 
 Create a file named `Containerfile` with the following contents:
 ```Dockerfile
-FROM registry.access.redhat.com/ubi9/ubi-micro:latest
+FROM registry.access.redhat.com/ubi10/ubi-micro:latest
 
 # Copy the downloaded model
 COPY --chown=1001:0 models /models
