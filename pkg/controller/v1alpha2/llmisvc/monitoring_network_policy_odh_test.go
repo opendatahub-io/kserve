@@ -73,7 +73,13 @@ var _ = Describe("LLMInferenceService Monitoring NetworkPolicy", func() {
 			Expect(np.Spec.Ingress).To(HaveLen(2))
 			Expect(np.Spec.Ingress[0].From).To(BeEmpty())
 			// 8 rank ports (8000-8007) + EPP (9002) + metrics (9090) = 10 ports
-			Expect(np.Spec.Ingress[0].Ports).To(HaveLen(10))
+			servicePorts := np.Spec.Ingress[0].Ports
+			Expect(servicePorts).To(HaveLen(10))
+			for i, expectedPort := range []int32{8000, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 9002, 9090} {
+				Expect(servicePorts[i].Port.IntVal).To(Equal(expectedPort),
+					"port at index %d should be %d", i, expectedPort)
+				Expect(servicePorts[i].Protocol).To(Equal(ptr.To(corev1.ProtocolTCP)))
+			}
 
 			By("verifying intra-namespace any-port rule")
 			Expect(np.Spec.Ingress[1].From).To(HaveLen(1))

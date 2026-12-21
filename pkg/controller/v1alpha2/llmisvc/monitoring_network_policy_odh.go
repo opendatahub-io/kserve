@@ -216,10 +216,10 @@ func rankAndServicePorts(tcp corev1.Protocol) []netv1.NetworkPolicyPort {
 		p := intstr.FromInt32(vllmPortBase + i)
 		ports = append(ports, netv1.NetworkPolicyPort{Protocol: &tcp, Port: &p})
 	}
-	p := intstr.FromInt32(eppExtProcPort)
-	ports = append(ports, netv1.NetworkPolicyPort{Protocol: &tcp, Port: &p})
-	p = intstr.FromInt32(metricsPort)
-	ports = append(ports, netv1.NetworkPolicyPort{Protocol: &tcp, Port: &p})
+	epp := intstr.FromInt32(eppExtProcPort)
+	ports = append(ports, netv1.NetworkPolicyPort{Protocol: &tcp, Port: &epp})
+	metrics := intstr.FromInt32(metricsPort)
+	ports = append(ports, netv1.NetworkPolicyPort{Protocol: &tcp, Port: &metrics})
 	return ports
 }
 
