@@ -38,7 +38,7 @@ This process is implemented in the following multi-stage container build. Create
 `Containerfile` with the following contents:
 ```Dockerfile
 ##### Stage 1: Download the model
-FROM registry.access.redhat.com/ubi9/python-312:latest as downloader
+FROM registry.access.redhat.com/ubi10/python-312-minimal:10.3 as downloader
 
 # Install huggingface-cli
 RUN pip install "huggingface_hub[cli]"
@@ -70,7 +70,7 @@ Notice that model files are copied into `/models` inside the final container. KS
 expects this path to exist in the OCI image and also expects the model files to
 be inside it.
 
-Also, notice that `ubi9-micro` is used as a base container of the final image.
+The final image uses `ubi10/ubi-micro` as its base.
 Empty images, like `scratch` cannot be used, because KServe needs to configure the model image
 with a command to keep it alive and ensure the model files remain available in
 the pod. Thus, it is required to use a base image that provides a shell.

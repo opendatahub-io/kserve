@@ -29,9 +29,6 @@ build_tag_push() {
     echo "${ci_ref##*/} completed successfully"
 }
 
-build_tag_push docker-build-sklearn              "$KO_DOCKER_REPO/sklearnserver"
-export SKLEARN_IMAGE=$KO_DOCKER_REPO/sklearnserver:$GITHUB_SHA
-
 build_tag_push docker-build-storageInitializer   "$KO_DOCKER_REPO/kserve-storage-initializer"
 export STORAGE_INITIALIZER_IMAGE=$KO_DOCKER_REPO/kserve-storage-initializer:$GITHUB_SHA
 
