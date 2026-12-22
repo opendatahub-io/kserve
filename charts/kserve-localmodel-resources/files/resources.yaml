@@ -641,15 +641,6 @@ spec:
         app.kubernetes.io/name: kserve-kernelcachenode-agent
         control-plane: kserve-kernelcachenode-agent
     spec:
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-            - matchExpressions:
-              - key: serving.kserve.io/kernelcache-agent
-                operator: In
-                values:
-                - disabled
       containers:
       - command:
         - /manager
