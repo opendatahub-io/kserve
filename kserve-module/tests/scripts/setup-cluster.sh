@@ -47,7 +47,7 @@ readonly SUB_RHCL="${RHCL_NAME}|${RHCL_NAMESPACE}|${RHCL_CHANNEL}|AllNamespaces"
 readonly SUB_CMA="${CMA_NAME}|${CMA_NAMESPACE}|${CMA_CHANNEL}|AllNamespaces"
 readonly TEST_MONITORING_CRD="monitorings.services.platform.opendatahub.io"
 readonly TEST_MONITORING_LABEL="kserve-module-e2e"
-readonly TEST_COLLECTOR_SERVICE="data-science-collector-collector"
+readonly TEST_COLLECTOR_SERVICE="data-science-collector-collector-headless"
 
 # --- Per-platform component lists ---
 # xks: install via helm scripts from hack/setup/infra
@@ -228,6 +228,7 @@ metadata:
   labels:
     ${TEST_MONITORING_LABEL}: "true"
 spec:
+  clusterIP: None
   ports:
     - name: otlp-grpc
       port: 4317
