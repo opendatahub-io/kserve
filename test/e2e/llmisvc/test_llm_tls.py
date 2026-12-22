@@ -320,6 +320,43 @@ def test_llm_tls_resources(test_case: TestCase):
             logger.warning(f"Warning: Failed to cleanup service {service_name}: {e}")
 
 
+def _assert_scheduler_connection_pool(dr):
+    """Assert the scheduler DestinationRule bounds a silent EPP endpoint.
+
+    connectTimeout alone does not help once a connection is established. TCP
+    keepalive closes a dead node or blackholed route on every supported control
+    plane; HTTP/2 keepalive additionally catches a frozen process, but control
+    planes that predate the field prune it, so it is only checked when stored.
+    """
+    pool = dr.get("spec", {}).get("trafficPolicy", {}).get("connectionPool", {})
+    tcp = pool.get("tcp", {})
+    assert tcp.get("connectTimeout") == "1s", (
+        f"Expected connectionPool.tcp.connectTimeout='1s' on "
+        f"{dr['metadata']['name']}, got connectionPool={pool}"
+    )
+    tcp_keepalive = tcp.get("tcpKeepalive", {})
+    assert (
+        tcp_keepalive.get("probes") == 3
+        and tcp_keepalive.get("time") == "10s"
+        and tcp_keepalive.get("interval") == "5s"
+    ), (
+        f"Expected tcpKeepalive probes=3 time='10s' interval='5s' on "
+        f"{dr['metadata']['name']}, got connectionPool={pool}"
+    )
+
+    # istio 1.28 and earlier prune http2KeepAlive; those clusters rely on the
+    # TCP keepalive above for node loss and keep the #2215 outlier detection.
+    http2_keepalive = pool.get("http", {}).get("http2KeepAlive")
+    if http2_keepalive is not None:
+        assert (
+            http2_keepalive.get("interval") == "10s"
+            and http2_keepalive.get("timeout") == "5s"
+        ), (
+            f"Expected http2KeepAlive interval='10s' timeout='5s' on "
+            f"{dr['metadata']['name']}, got connectionPool={pool}"
+        )
+
+
 def _verify_tls_resources(service_name, namespace, tls_enabled):
     """Assert TLS resource state matches the enableLLMInferenceServiceTLS flag."""
     label_selector = (
@@ -343,6 +380,15 @@ def _verify_tls_resources(service_name, namespace, tls_enabled):
                 f"DestinationRule {dr['metadata']['name']} should use SIMPLE TLS mode, "
                 f"got: {tls_settings}"
             )
+
+        scheduler_rule = f"{service_name}-kserve-scheduler"
+        scheduler_dr = next(
+            (dr for dr in dest_rules if dr["metadata"]["name"] == scheduler_rule), None
+        )
+        assert scheduler_dr is not None, (
+            f"Expected the scheduler DestinationRule {scheduler_rule} among {dest_rules}"
+        )
+        _assert_scheduler_connection_pool(scheduler_dr)
 
         assert cert_secret is not None, (
             "Expected self-signed cert secret to exist when TLS is enabled"
@@ -380,6 +426,7 @@ def _verify_tls_resources(service_name, namespace, tls_enabled):
                 f"Expected no TLS settings on {dr['metadata']['name']} when TLS is "
                 f"disabled, got trafficPolicy={traffic_policy}"
             )
+            _assert_scheduler_connection_pool(dr)
 
         # Cert secret may or may not exist (Option 2: kept from previous TLS=on state).
         # We only verify it is NOT actively reconciled by checking DestinationRules and ports.
