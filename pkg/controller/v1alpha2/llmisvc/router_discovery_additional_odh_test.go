@@ -977,6 +977,27 @@ func TestCheckRouteTLSMismatch(t *testing.T) {
 			wantEmpty: false,
 		},
 		{
+			name: "numeric target port matches the Service targetPort before a port number",
+			route: func() *routev1.Route {
+				r := route(routev1.TLSTerminationReencrypt)
+				r.Spec.Port = &routev1.RoutePort{TargetPort: intstr.FromInt32(8080)}
+
+				return r
+			}(),
+			gwServices: map[string]*corev1.Service{
+				"gw-svc": {
+					ObjectMeta: metav1.ObjectMeta{Name: "gw-svc", Namespace: "ns"},
+					Spec: corev1.ServiceSpec{
+						Ports: []corev1.ServicePort{
+							{Name: "http", Port: 8080, TargetPort: intstr.FromInt32(8081), AppProtocol: &httpProto},
+							{Name: "https", Port: 443, TargetPort: intstr.FromInt32(8080), AppProtocol: &httpsProto},
+						},
+					},
+				},
+			},
+			wantEmpty: true,
+		},
+		{
 			name: "target port not found on service - skip check",
 			route: func() *routev1.Route {
 				r := route(routev1.TLSTerminationEdge)

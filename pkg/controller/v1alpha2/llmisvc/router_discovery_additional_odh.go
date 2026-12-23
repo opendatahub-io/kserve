@@ -307,6 +307,8 @@ func resolveAppProtocol(route *routev1.Route, svc *corev1.Service) string {
 // findServicePort matches a Route target port against a Service's ports by
 // name or number. For string-typed targets (e.g. "https" or "443"), it tries
 // name match first, then numeric match if the string parses to a valid port.
+// A number is a Pod port, so a Service targetPort match wins over a Service port
+// match, which still covers Services with a named or unset targetPort.
 func findServicePort(tp intstr.IntOrString, svc *corev1.Service) (corev1.ServicePort, bool) {
 	name, num := targetPortNameAndNumber(tp)
 
@@ -314,7 +316,13 @@ func findServicePort(tp intstr.IntOrString, svc *corev1.Service) (corev1.Service
 		if name != "" && p.Name == name {
 			return p, true
 		}
-		if num > 0 && (p.Port == num || p.TargetPort.IntValue() == int(num)) {
+		if num > 0 && p.TargetPort.IntValue() == int(num) {
+			return p, true
+		}
+	}
+
+	for _, p := range svc.Spec.Ports {
+		if num > 0 && p.Port == num {
 			return p, true
 		}
 	}
