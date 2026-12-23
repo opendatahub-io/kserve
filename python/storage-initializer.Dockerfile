@@ -1,13 +1,13 @@
 ARG VENV_PATH=/prod_venv
 
 ## Builder
-FROM registry.access.redhat.com/ubi9/ubi-minimal:latest AS builder
+FROM registry.access.redhat.com/ubi10/ubi-minimal:latest AS builder
 
 # Install Python and dependencies
-RUN microdnf install -y --setopt=ubi-9-appstream-rpms.module_hotfixes=1 --disablerepo=* \
-    --enablerepo=ubi-9-baseos-rpms --enablerepo=ubi-9-appstream-rpms \
-      python3.11-devel \
-      python3.11 \
+RUN microdnf install -y --setopt=ubi-10-appstream-rpms.module_hotfixes=1 --disablerepo=* \
+    --enablerepo=ubi-10-baseos-rpms --enablerepo=ubi-10-appstream-rpms \
+      python3.12-devel \
+      python3.12 \
       gcc \
       libffi-devel \
       openssl-devel \
@@ -15,9 +15,9 @@ RUN microdnf install -y --setopt=ubi-9-appstream-rpms.module_hotfixes=1 --disabl
       krb5-libs  \
       krb5-devel  \
       gcc-c++ \
-      make tar \
+      make tar gzip \
     && microdnf clean all \
-    && alternatives --install /usr/bin/python python /usr/bin/python3.11 1
+    && alternatives --install /usr/bin/python python /usr/bin/python3.12 1
 
 RUN microdnf update -y && microdnf clean all
 
@@ -87,17 +87,17 @@ RUN mkdir -p third_party/library && python3 pip-licenses.py
 
 
 ## Runtime
-FROM registry.access.redhat.com/ubi9/ubi-minimal:latest AS prod
+FROM registry.access.redhat.com/ubi10/ubi-minimal:latest AS prod
 
 # Activate virtual env
 ARG VENV_PATH
 ENV VIRTUAL_ENV=${VENV_PATH}
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
-RUN microdnf install -y --setopt=ubi-9-appstream-rpms.module_hotfixes=1 --disablerepo=* \
-    --enablerepo=ubi-9-baseos-rpms --enablerepo=ubi-9-appstream-rpms shadow-utils python3.11 python3.11-devel \
+RUN microdnf install -y --setopt=ubi-10-appstream-rpms.module_hotfixes=1 --disablerepo=* \
+    --enablerepo=ubi-10-baseos-rpms --enablerepo=ubi-10-appstream-rpms shadow-utils python3.12 python3.12-devel \
     && microdnf clean all \
-    &&  alternatives --install /usr/bin/python python3 /usr/bin/python3.11 1
+    &&  alternatives --install /usr/bin/python python3 /usr/bin/python3.12 1
 RUN useradd kserve -m -u 1000 -d /home/kserve && chgrp -R 0 /home/kserve && chmod -R g+rwx /home/kserve
 
 COPY --from=builder --chown=kserve:kserve third_party third_party

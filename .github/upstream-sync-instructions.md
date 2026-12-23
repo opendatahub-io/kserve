@@ -15,18 +15,24 @@ For full conventions on build tags, companion file patterns, Makefile separation
 and kustomize overlay hygiene, read the `.rules/` directory (especially
 `.rules/build-tags.md`, `.rules/makefile-split.md`, `.rules/kustomize-hygiene.md`).
 
-Fork-only paths (never take upstream deletions of these):
-- `*_odh.go` files -- compiled with `//go:build distro` (OpenShift/ODH code)
-- `*_default.go` files -- compiled with `//go:build !distro` (upstream fallback)
+A path is fork-only when it does not exist in `kserve/kserve`
+(`git cat-file -e upstream/master:<path>` fails). Never take upstream
+deletions of fork-only paths. The common ones:
+- `*_odh.go` and `*_odh_test.go` files -- compiled with `//go:build distro` (OpenShift/ODH code)
+- `*_default.go` files upstream does not have -- compiled with `//go:build !distro`.
+  Upstream owns some `*_default.go` files too; for those, take upstream's version
+- `distro/` packages under `pkg/` -- ODH-only RBAC markers and code
 - `Makefile.overrides.mk` -- fork-only Make overrides (sets `GOTAGS=distro`)
-- `Makefile.ocp.mk` -- fork-only OCP targets
-- `config/overlays/odh/` -- entire directory is fork-only
-- `config/overlays/odh-xks/` -- fork-only
-- `config/overlays/odh-modelcache/` -- fork-only
+- `Makefile.ocp.mk`, `Makefile.kserve-module.mk` -- fork-only targets
+- `config/overlays/odh*/` -- all ODH overlays (`odh`, `odh-crds`, `odh-modelcache`, `odh-test`, `odh-xks`)
+- `config/crd/external/`, `config/monitoring/`, `config/component_metadata.yaml`
 - `kserve-module/` -- entire directory is fork-only
 - `pkg/constants/constants_odh.go` -- fork-only constants
-- `docs/odh/`, `docs/openshift/`, `docs/OPENSHIFT_GUIDE.md` -- fork-only docs
-- `test/scripts/openshift-ci/` -- fork-only CI scripts
+- `docs/odh/` -- fork-only docs (`docs/openshift/` and `docs/OPENSHIFT_GUIDE.md` are upstream's)
+- `test/scripts/openshift-ci/`, `test/scripts/kind/`, `test/overlays/openshift-ci/`,
+  `test/crds/distro/`, `test/llmisvc/` -- fork-only test setup
+- `chaos/`, `dev_tools/`, `migration-helper/`, `hack/ci/` -- fork-only tooling
+- `.tekton/` and the fork-only workflows in `.github/workflows/`
 - `.rules/` -- fork-only review rules
 - `.github/upstream-sync-instructions.md` -- this document
 
@@ -116,9 +122,11 @@ Everything between the opening and separator is ours; between separator and clos
   mid-resolution, `make manifests generate` can be run explicitly.
 - **uv.lock / lock files**: do NOT manually resolve. Remove conflict markers,
   then `make uv-lock` will regenerate.
-- **`*_odh.go` / `*_default.go` pairs**: these are always fork-only.
+- **`*_odh.go` / `*_default.go` pairs**: `*_odh.go` files are always
+  fork-only. A `*_default.go` is fork-only until upstream merges the hook;
+  then it arrives as an add/add conflict and upstream's version wins.
   If upstream changes the non-`_odh` file's signatures, update the `_odh.go`
-  and `_default.go` companions to match. See `.rules/build-tags.md` for the
+  and fork-only `_default.go` companions to match. See `.rules/build-tags.md` for the
   full companion file conventions.
 - **`.tekton/` pipelines**: when syncing into a release/stable branch, keep
   the target's version -- these files are managed per-branch by the
