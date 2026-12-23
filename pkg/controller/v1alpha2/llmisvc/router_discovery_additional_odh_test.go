@@ -688,7 +688,7 @@ func TestCheckRoutePortMismatch(t *testing.T) {
 	}
 }
 
-func TestDiscoverRouteURLs_TLSMismatchEmitsWarningEvent(t *testing.T) {
+func TestDiscoverRouteURLs_TLSMismatchSkipsRoute(t *testing.T) {
 	g := NewWithT(t)
 
 	const (
@@ -721,13 +721,14 @@ func TestDiscoverRouteURLs_TLSMismatchEmitsWarningEvent(t *testing.T) {
 
 	urls, err := llmisvc.DiscoverRouteURLsForTest(r, t.Context(), newTestLLMInferenceService(), gw)
 	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(urls).To(HaveLen(1), "URL is still generated despite TLS mismatch")
+	g.Expect(urls).To(BeEmpty(), "a Route that cannot reach its backend is not published")
 
 	g.Expect(rec.Events).To(HaveLen(1))
 	event := <-rec.Events
 	g.Expect(event).To(ContainSubstring("RouteTLSMismatch"))
 	g.Expect(event).To(ContainSubstring("edge"))
 	g.Expect(event).To(ContainSubstring("appProtocol"))
+	g.Expect(event).To(ContainSubstring("skipping"))
 }
 
 func TestDiscoverRouteURLs_CompatibleTLSNoWarning(t *testing.T) {
@@ -974,6 +975,27 @@ func TestCheckRouteTLSMismatch(t *testing.T) {
 				},
 			},
 			wantEmpty: false,
+		},
+		{
+			name: "numeric target port matches the Service targetPort before a port number",
+			route: func() *routev1.Route {
+				r := route(routev1.TLSTerminationReencrypt)
+				r.Spec.Port = &routev1.RoutePort{TargetPort: intstr.FromInt32(8080)}
+
+				return r
+			}(),
+			gwServices: map[string]*corev1.Service{
+				"gw-svc": {
+					ObjectMeta: metav1.ObjectMeta{Name: "gw-svc", Namespace: "ns"},
+					Spec: corev1.ServiceSpec{
+						Ports: []corev1.ServicePort{
+							{Name: "http", Port: 8080, TargetPort: intstr.FromInt32(8081), AppProtocol: &httpProto},
+							{Name: "https", Port: 443, TargetPort: intstr.FromInt32(8080), AppProtocol: &httpsProto},
+						},
+					},
+				},
+			},
+			wantEmpty: true,
 		},
 		{
 			name: "target port not found on service - skip check",

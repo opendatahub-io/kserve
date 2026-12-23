@@ -101,7 +101,10 @@ func (r *LLMISVCReconciler) hasIstioGateway(ctx context.Context, routes []*gwapi
 // scheduler and workload pods over TLS using self-signed certificates without injected sidecars.
 // When enableLLMInferenceServiceTLS is false, the workload and shadow DestinationRules are deleted since
 // TLS origination is not needed; the scheduler DestinationRule is kept for its outlier detection.
+// It also prefers an https OpenShift Route for status.url.
 func (r *LLMISVCReconciler) reconcileRouterPlatformNetworking(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService) error {
+	preferHTTPSRouteURL(llmSvc)
+
 	log.FromContext(ctx).Info("Reconciling Istio Destination Rules")
 
 	config, err := r.loadConfig(ctx)
