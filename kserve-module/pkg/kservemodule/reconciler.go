@@ -99,6 +99,7 @@ import (
 
 // --- Observability (Perses dashboards deployed to monitoring namespace when COO is present) ---
 // +kubebuilder:rbac:groups=perses.dev,resources=persesdashboards,verbs=create;delete;get;list;patch;update;watch
+// +kubebuilder:rbac:groups=authorization.observability.openshift.io,resources=persesdashboards,verbs=create;delete;update
 
 // --- Dependency detection (read-only: check if required operators are installed) ---
 // +kubebuilder:rbac:groups=operators.coreos.com,resources=subscriptions,verbs=get;list;watch

@@ -1,6 +1,6 @@
 module github.com/opendatahub-io/kserve-module
 
-go 1.25.12
+go 1.27.4
 
 require (
 	github.com/onsi/ginkgo/v2 v2.28.1
