@@ -35,8 +35,35 @@ func PlatformOptions(_ *rest.Config) []manageropts.Option {
 	return []manageropts.Option{
 		manageropts.WithSchemes(routev1.AddToScheme),
 		manageropts.WithDirectReads(&routev1.Route{}),
+		withoutRouteSecrets,
 		applyODHCacheOptions,
 	}
+}
+
+// withoutRouteSecrets keeps Route keys and certificates out of the cache. The Route watch
+// covers all namespaces, and the controller reads no Route keys, certificates or annotations.
+// All annotations go: kubectl apply copies the whole Route, key included, into one, and other
+// tools may do the same. Cached Routes have no annotations, so a reader of one needs a change here.
+func withoutRouteSecrets(opts *ctrl.Options) error {
+	opts.Cache.DefaultTransform = stripRouteSecrets
+	return nil
+}
+
+func stripRouteSecrets(obj any) (any, error) {
+	route, ok := obj.(*routev1.Route)
+	if !ok {
+		return obj, nil
+	}
+
+	route.Annotations = nil
+	if tls := route.Spec.TLS; tls != nil {
+		tls.Key = ""
+		tls.Certificate = ""
+		tls.CACertificate = ""
+		tls.DestinationCACertificate = ""
+	}
+
+	return route, nil
 }
 
 func applyODHCacheOptions(opts *ctrl.Options) error {
