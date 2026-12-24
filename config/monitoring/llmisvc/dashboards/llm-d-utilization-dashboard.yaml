@@ -52,8 +52,7 @@ spec:
         spec:
           display:
             name: GPU utilization
-            description: GPU compute utilization per pod. Low utilization with high
-              queue depth may indicate a CPU or memory bottleneck.
+            description: GPU compute utilization per device. Legend is the worker node, nvidia-smi model, and GPU index.
           plugin:
             kind: TimeSeriesChart
             spec:
@@ -79,8 +78,8 @@ spec:
                   datasource:
                     kind: PrometheusDatasource
                     name: data-science-prometheus-datasource
-                  query: avg by (k8s_pod_name, exported_namespace) (accelerator_gpu_utilization{exported_namespace=~"$namespace"})
-                  seriesNameFormat: '{{k8s_pod_name}} ({{exported_namespace}})'
+                  query: avg by (node, modelName, gpu, exported_namespace) (accelerator_gpu_utilization{exported_namespace=~"$namespace"})
+                  seriesNameFormat: '{{node}} / {{modelName}} GPU {{gpu}} ({{exported_namespace}})'
       queueDepthRunning:
         kind: Panel
         spec:
