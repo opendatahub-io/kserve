@@ -19,16 +19,23 @@ limitations under the License.
 package llmisvc
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net"
+	"net/http/httptest"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -37,6 +44,65 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+func TestCASignedWorkloadKeyReuseStrictFIPS(t *testing.T) {
+	// Go selects the process-wide FIPS policy at startup. Exercise it in normal CI too.
+	if !fips140.Enforced() {
+		if os.Getenv("KSERVE_TEST_STRICT_FIPS") == "1" {
+			t.Fatal("child process did not enable strict FIPS mode")
+		}
+		testBinary, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), testBinary, "-test.run=^TestCASignedWorkloadKeyReuseStrictFIPS$") // #nosec G204 -- rerun this test binary
+		cmd.Env = append(os.Environ(), "GODEBUG="+os.Getenv("GODEBUG")+",fips140=only", "KSERVE_TEST_STRICT_FIPS=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("strict FIPS test: %v\n%s", err, out)
+		}
+		return
+	}
+
+	storedKey, err := os.ReadFile("testdata/test-only-rsa-2049.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithObjects(workloadTLSCertTestObjects(t)...).Build()}
+	issue := func(key []byte) *certBundle {
+		t.Helper()
+		bundle, err := r.createWorkloadCertificate(t.Context(), []string{"workload.test"}, nil, key)()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bundle
+	}
+	bundle := issue(storedKey)
+	if bytes.Equal(storedKey, bundle.Key) {
+		t.Fatal("reused a workload key that cannot sign in strict FIPS mode")
+	}
+	if next := issue(bundle.Key); !bytes.Equal(next.Key, bundle.Key) {
+		t.Fatal("rotated a usable workload key on reissue")
+	}
+
+	pair, err := tls.X509KeyPair(bundle.Cert, bundle.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(nil)
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(bundle.CACert) {
+		t.Fatal("expected the service CA certificate")
+	}
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", server.Listener.Addr().String(),
+		&tls.Config{RootCAs: roots, ServerName: "workload.test", MinVersion: tls.VersionTLS13})
+	if err != nil {
+		t.Fatalf("TLS handshake with reissued workload certificate: %v", err)
+	}
+	_ = conn.Close()
+}
 
 // generateCACert creates a self-signed CA certificate using the provided key.
 func generateCACert(t *testing.T, key crypto.Signer) []byte {

@@ -353,7 +353,7 @@ var _ = Describe("controller cache policies", func() {
 			{"manager", mainOptions, mainClient, addManagerSchemesForCachePolicyTest},
 			{"localmodel", localmodelcontroller.NewCacheOptions(), localmodelcontroller.NewClientOptions(), kservescheme.AddControllerAPIs},
 			{"localmodelnode", nodeOptions, localmodelnodecontroller.NewClientOptions(), kservescheme.AddControllerAPIs},
-			{"llmisvc", llmisvccontroller.NewCacheOptions(), llmisvcClient, kservescheme.AddLLMISVCAPIs},
+			{"llmisvc", llmisvccontroller.NewCacheOptions(llmisvcClient), llmisvcClient, kservescheme.AddLLMISVCAPIs},
 		} {
 			By(policy.name)
 			Expect(policy.cache.ReaderFailOnMissingInformer).To(BeTrue())
