@@ -21,8 +21,8 @@ There are two companion file patterns. Both use the `_odh` suffix:
 
 2. **Additive-only files** (`*_odh.go`): New midstream-only logic that has no upstream equivalent
    and does not need a `*_default.go` counterpart - e.g. new constants, new helper packages, test
-   fixtures. Carry `//go:build distro` if they import OCP-specific packages.
-   Example: `constants_odh.go`.
+   fixtures. Carry `//go:build distro` if they import OCP-specific packages or change anything
+   upstream declares. Example: `constants_odh.go`.
 
 The key test: **does the upstream file need to change at all?** If yes, the only acceptable
 change is adding a hook call. All platform-specific logic belongs in the companion files.
@@ -41,11 +41,15 @@ All midstream companion files use the `_odh.go` suffix (e.g. `router_odh.go`,
 2. **`*_odh.go` without build tag** - Any file named `*_odh.go` or
    `*_odh_test.go` that imports OCP-specific packages (`openshift/`,
    `opendatahub/`, `istio.io/`) must have `//go:build distro` before the `package` declaration.
-   Flag if missing. Pure-additive `*_odh.go` files that do not import OCP packages (e.g.
-   `constants_odh.go`) do not strictly require the tag, but it is recommended.
+   Flag if missing. An untagged `*_odh.go` file (e.g. `constants_odh.go`, which upstream-owned
+   files reference) compiles into the non-distro build, so it may only declare new identifiers.
+   Flag an `init()` or an assignment to a variable upstream declares in such a file - it changes
+   upstream behaviour in the non-distro build and belongs in a `//go:build distro` file.
 
-3. **`*_default.go` without build tag** - Any file named `*_default.go` must have
-   `//go:build !distro` before the `package` declaration. Flag if missing.
+3. **`*_default.go` without build tag** - A `*_default.go` file midstream adds must have
+   `//go:build !distro` before the `package` declaration. Flag if missing. A `*_default.go` that
+   exists upstream keeps upstream's header, and some (e.g. `cmd/manager/main_start_default.go`)
+   have no tag at all. Don't flag those, and don't add a tag to them.
 
 4. **Commented-out code blocks** - Commented-out function bodies, struct fields, type definitions,
    or conditional branches are a violation. They rot, cause merge conflicts, and are never
